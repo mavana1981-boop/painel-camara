@@ -14,7 +14,12 @@ vindas do Minha Pauta e grava cada decisão como uma votação simbólica provis
 - Uma decisão que já tem votação oficial da mesma matéria com resultado parecido não vira provisória.
 - As provisórias do período são refeitas a cada atualização: quando a votação oficial sai, a provisória some.
 - A coleta diária substitui todas as simbólicas do ano e também as apaga.
-- Só cobre matérias que estão nas pautas do Minha Pauta (extrapauta fora de lá não é pega).
+- Matérias: as das pautas do Minha Pauta e, além delas, os requerimentos de Plenário do período (urgência,
+  retirada de pauta, adiamento, preferência...), achados na lista de proposições com tramitação no período. A
+  decisão do requerimento ("Aprovado, por unanimidade, o Requerimento de Urgência") fica ligada à matéria
+  principal citada na ementa ("urgência para o PL 5875/2013"), igual às votações oficiais, e a tramitação dessa
+  matéria também é lida (pega o mérito votado no mesmo dia, mesmo fora da pauta).
+- Extrapauta sem requerimento no período e fora do Minha Pauta continua sem cobertura.
 """
 import json
 import logging
@@ -41,11 +46,25 @@ ETAPA_NOMINAL = ("Votação nominal — placar pela tramitação: Sim {sim} × N
                  "deputado e orientações saem quando a Câmara publicar a votação nos Dados Abertos")
 _ETAPA_PLACAR = re.compile(r"Sim (\d+) × Não (\d+)")
 MAX_ITENS = int(os.environ.get("SIMBOLICAS_TRAMITACAO_MAX", "80"))
+REQ_ATIVO = os.environ.get("SIMBOLICAS_REQUERIMENTOS", "1") != "0"
+MAX_REQ = int(os.environ.get("SIMBOLICAS_REQUERIMENTOS_MAX", "40"))
+# requerimentos votados no Plenário (os de comissão — audiência, moção, informação — ficam de fora)
+_REQ_PLENARIO = re.compile(r"urgenc|ordem do dia|retirada d[ae] pauta|retirad[ao] de pauta|adiamento|preferencia|"
+                           r"encerramento d[ae] discuss|votacao (?:nominal|em globo|por )|destaque|quebra de intersticio")
+# matéria citada na ementa do requerimento: "urgência para o PL 5.875/2013", "o 5875/2013", "PLP nº 42, de 2023"
+_MAT_EMENTA = re.compile(r"\b(?:(PLP|PLN|PEC|PDL|MPV|PRC|PL)\s*)?(?:n[ºo°.]*\s*)?(\d[\d.]{0,7})\s*(?:/|,?\s*de\s+)(\d{4})\b",
+                         re.I)
+_TIPOS_SEM_SIGLA = ("PL", "PLP", "PEC", "PDL", "MPV", "PRC")
 
 _OBJETO = (r"(?:(?:o|a|os|as)\s+)?(?:projeto|proposta|parecer|substitutivo|redacao final|emendas?|pec|mensagem|"
            r"medida provisoria|texto|materia|subemendas?|em (?:primeiro|segundo|turno)|projeto de decreto)")
-_APROV = re.compile(r"^\s*aprovad[oa]s?\s+" + _OBJETO)
-_REJEIT = re.compile(r"^\s*rejeitad[oa]s?\s+" + _OBJETO)
+_QUALIF = r"\s*(?:,?\s*(?:por unanimidade|por acordo|simbolicamente|em globo)\s*,?)?\s+"
+_APROV = re.compile(r"^\s*aprovad[oa]s?" + _QUALIF + _OBJETO)
+_REJEIT = re.compile(r"^\s*rejeitad[oa]s?" + _QUALIF + _OBJETO)
+# na tramitação do próprio requerimento a decisão é sobre ele ("Aprovado, por unanimidade, o Requerimento...")
+_OBJETO_REQ = r"(?:(?:o|a|os|as)\s+)?requerimentos?"
+_APROV_REQ = re.compile(r"^\s*aprovad[oa]s?" + _QUALIF + _OBJETO_REQ)
+_REJEIT_REQ = re.compile(r"^\s*rejeitad[oa]s?" + _QUALIF + _OBJETO_REQ)
 # despacho de votação nominal traz o placar ("Sim: 353; Não: 128; Total: 486")
 _PLACAR = re.compile(r"\bsim:?\s*(\d+)\W{0,6}\s*nao:?\s*(\d+)")
 _PROJ = re.compile(r"^\s*([A-Z]{2,6})\s+(\d+)\s*/\s*(\d{4})")
@@ -59,8 +78,10 @@ def _frases(desp):
     return [f.strip() for f in re.split(r"(?<=[.;])\s+(?=[A-ZÀ-Ý])", desp or "") if f.strip()]
 
 
-def decisoes_na_tramitacao(trams, inicio: date, fim: date):
-    """Tramitações (API v2) → decisões do Plenário entre inicio e fim: [{data, texto, aprovacao}]."""
+def decisoes_na_tramitacao(trams, inicio: date, fim: date, requerimento=False):
+    """Tramitações (API v2) → decisões do Plenário entre inicio e fim: [{data, texto, aprovacao}].
+    requerimento=True: tramitação de um REQ — vale a decisão sobre o próprio requerimento."""
+    aprov, rejeit = (_APROV_REQ, _REJEIT_REQ) if requerimento else (_APROV, _REJEIT)
     out = []
     for t in sorted((t for t in trams or [] if isinstance(t, dict)), key=lambda t: t.get("dataHora") or ""):
         if (t.get("siglaOrgao") or "").strip().upper() != "PLEN":
@@ -73,7 +94,7 @@ def decisoes_na_tramitacao(trams, inicio: date, fim: date):
             continue
         desp = re.sub(r"\s+", " ", t.get("despacho") or "")
         frases = _frases(desp)
-        idx = [i for i, f in enumerate(frases) if _APROV.match(_plano(f)) or _REJEIT.match(_plano(f))]
+        idx = [i for i, f in enumerate(frases) if aprov.match(_plano(f)) or rejeit.match(_plano(f))]
         for k, i in enumerate(idx):
             p = _plano(frases[i])
             # placar da decisão: na própria frase ou nas seguintes, até a próxima decisão
@@ -82,7 +103,7 @@ def decisoes_na_tramitacao(trams, inicio: date, fim: date):
             texto = frases[i]
             if m:   # tira o placar do texto da decisão, se vier na mesma frase
                 texto = re.split(r"\s*\bSim\s*:", texto)[0]
-            out.append({"data": dh, "texto": texto.strip().rstrip(".;,")[:600], "aprovacao": bool(_APROV.match(p)),
+            out.append({"data": dh, "texto": texto.strip().rstrip(".;,")[:600], "aprovacao": bool(aprov.match(p)),
                         "placar": (int(m.group(1)), int(m.group(2))) if m else None})
     return out
 
@@ -115,11 +136,87 @@ def _oficiais(conn, inicio, fim):
     return out
 
 
+def _chave(txt):
+    """Texto da decisão para comparar: sem pontuação nem "por unanimidade" ("Aprovado, por unanimidade, o
+    Requerimento de Urgência" × oficial "Aprovado o Requerimento.")."""
+    t = re.sub(r"[^\w\s]", " ", _plano(txt))
+    t = re.sub(r"\b(?:por unanimidade|por acordo|simbolicamente|em globo)\b", " ", t)
+    return " ".join(t.split())
+
+
 def _ja_oficial(d, oficiais):
     """Já existe votação oficial da matéria com o mesmo resultado. (A hora não serve para comparar: na
     tramitação do Plenário todas as entradas levam a hora de abertura da sessão.)"""
-    p = _plano(d["texto"])[:25]
-    return any(o and (o.startswith(p) or p.startswith(o[:25])) for o, _ in oficiais)
+    p = _chave(d["texto"])[:22]
+    return any(o and (_chave(o).startswith(p) or p.startswith(_chave(o)[:22])) for o, _ in oficiais)
+
+
+def _listar_requerimentos(inicio, fim):
+    """REQs com tramitação no período (API /proposicoes)."""
+    from collector import paginado
+    return paginado(f"/proposicoes?siglaTipo=REQ&dataInicio={inicio.isoformat()}&dataFim={fim.isoformat()}"
+                    f"&itens=100&ordem=DESC&ordenarPor=id", limite_paginas=10)
+
+
+def _buscar_proposicao(sigla, numero, ano):
+    """[(id, sigla, ementa)] na API, para achar a matéria citada na ementa do requerimento."""
+    from collector import get_json
+    q = f"/proposicoes?numero={numero}&ano={ano}&itens=50" + (f"&siglaTipo={sigla}" if sigla else "")
+    return [(int(x["id"]), (x.get("siglaTipo") or "").upper(), x.get("ementa") or "")
+            for x in ((get_json(q) or {}).get("dados") or []) if str(x.get("id") or "").isdigit()]
+
+
+def materia_da_ementa(ementa):
+    """("PL", 5875, 2013) citada na ementa do requerimento (sigla None se a ementa não diz), ou None."""
+    m = _MAT_EMENTA.search(ementa or "")
+    if not m:
+        return None
+    num = m.group(2).replace(".", "")
+    return ((m.group(1) or "").upper() or None, int(num), int(m.group(3))) if num.isdigit() else None
+
+
+def _resolver_materia(conn, mat, pauta, buscar):
+    """Matéria (sigla, número, ano) → (id, "PL 5875/2013", ementa): pauta, cadastro e, por último, a API."""
+    sigla, num, ano = mat
+    for pid, projeto, ementa in pauta:
+        m = _PROJ.match(projeto or "")
+        if m and int(m.group(2)) == num and int(m.group(3)) == ano and (not sigla or m.group(1) == sigla):
+            return pid, projeto, ementa
+    from db import processos
+    q = select(processos.c.id, processos.c.sigla, processos.c.ementa).where(
+        processos.c.numero.in_([str(num), f"{num:,}".replace(",", ".")]), processos.c.ano == ano)
+    achados = [(r[0], (r[1] or "").upper(), r[2] or "") for r in conn.execute(q)]
+    if not achados and buscar:
+        try:
+            achados = buscar(sigla, num, ano)
+        except Exception as e:
+            log.warning("matéria %s/%s do requerimento: %s", num, ano, e)
+            achados = []
+    for s in ([sigla] if sigla else _TIPOS_SEM_SIGLA):
+        for pid, sg, em in achados:
+            if sg == s:
+                return pid, f"{sg} {num}/{ano}", em
+    return None
+
+
+def _requerimentos(conn, inicio, fim, pauta, listar, buscar):
+    """Requerimentos de Plenário do período: [(req_id, "REQ 3538/2025", ementa, matéria ou None)]."""
+    try:
+        reqs = listar(inicio, fim) or []
+    except Exception as e:
+        log.warning("requerimentos de %s a %s: %s", inicio, fim, e)
+        return []
+    out = []
+    for r in reqs:
+        ementa = r.get("ementa") or ""
+        if not str(r.get("id") or "").isdigit() or not _REQ_PLENARIO.search(_plano(ementa)):
+            continue
+        mat = materia_da_ementa(ementa)
+        out.append((int(r["id"]), f"REQ {r.get('numero')}/{r.get('ano')}", ementa,
+                    _resolver_materia(conn, mat, pauta, buscar) if mat else None))
+        if len(out) >= MAX_REQ:
+            break
+    return out
 
 
 def _attrs(el):
@@ -200,19 +297,51 @@ def _apagar_ws(conn, a, b):
     return antes
 
 
-def atualizar(inicio: date, fim: date, ler=None, baixar_ws=None) -> int:
+def atualizar(inicio: date, fim: date, ler=None, baixar_ws=None, listar_reqs=None, buscar=None) -> int:
     """Refaz as simbólicas provisórias do período. Devolve quantas entraram, saíram ou mudaram."""
     if not ATIVO:
         return 0
     if ler is None:
         from clipping_auto import _ler_tramitacoes as ler
+    if listar_reqs is None and REQ_ATIVO:
+        listar_reqs = _listar_requerimentos
+    if buscar is None:
+        buscar = _buscar_proposicao
     if baixar_ws is None and WS_ATIVO:
         baixar_ws = _baixar_ws
     nominais_ws = {}   # vid -> linhas para gravar_votacoes_ano
     with engine.connect() as c:
         itens = _itens_pauta(c, inicio, fim)
         oficiais = _oficiais(c, inicio, fim)
+        reqs = _requerimentos(c, inicio, fim, itens, listar_reqs, buscar) if listar_reqs else []
     novas = {}
+    # matéria principal de requerimento votado no período: o mérito pode ter sido votado no mesmo dia, fora da pauta
+    vistos = {pid for pid, _, _ in itens}
+    for _, _, _, mat in reqs:
+        if mat and mat[0] not in vistos:
+            vistos.add(mat[0])
+            itens.append(mat)
+    for rid, req, rementa, mat in reqs:
+        try:
+            trams = ler(rid, inicio.isoformat(), fim.isoformat())
+        except Exception as e:
+            log.warning("tramitação de %s (%s): %s", req, rid, e)
+            continue
+        pid, projeto, ementa = mat or (rid, req, rementa)
+        m = _PROJ.match(projeto or "")
+        for n, d in enumerate(decisoes_na_tramitacao(trams, inicio, fim, requerimento=True)):
+            if _ja_oficial(d, oficiais.get(pid, ())):
+                continue
+            pre = PREFIXO_NOMINAL if d["placar"] else PREFIXO
+            vid = f"{pre}{pid}-R{rid % 100000}-{d['data']:%m%d}{n}"[:30]
+            texto = d["texto"] if mat is None else f"{d['texto']} ({req})"
+            etapa = ETAPA_NOMINAL.format(sim=d["placar"][0], nao=d["placar"][1]) if d["placar"] else ETAPA
+            novas[vid] = {"id": vid, "ano": d["data"].year, "data": d["data"], "proposicao_id": pid,
+                          "sigla_materia": m.group(1) if m else None,
+                          "numero_materia": int(m.group(2)) if m else None,
+                          "ano_materia": int(m.group(3)) if m else None,
+                          "descricao_materia": ementa or None, "descricao_votacao": texto[:600],
+                          "aprovacao": d["aprovacao"], "etapa": etapa}
     for pid, projeto, ementa in itens:
         try:
             trams = ler(pid, inicio.isoformat(), fim.isoformat())
@@ -264,8 +393,8 @@ def atualizar(inicio: date, fim: date, ler=None, baixar_ws=None) -> int:
     depois = {k: (v["descricao_votacao"], v["aprovacao"]) for k, v in novas.items()}
     mudou = len(set(antes) ^ set(depois)) + len(ws_antes ^ set(nominais_ws)) + sum(1 for k in set(antes) & set(depois) if antes[k] != depois[k])
     if novas or antes or nominais_ws or ws_antes:
-        log.info("provisórias %s a %s: %d pela tramitação, %d nominais com voto a voto (de %d matérias da pauta)",
-                 inicio, fim, len(novas), len(nominais_ws), len(itens))
+        log.info("provisórias %s a %s: %d pela tramitação, %d nominais com voto a voto (de %d matérias da pauta "
+                 "e %d requerimentos)", inicio, fim, len(novas), len(nominais_ws), len(itens), len(reqs))
     return mudou
 
 

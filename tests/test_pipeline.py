@@ -23,6 +23,7 @@ os.environ["GEMINI_INTERVALO"] = "0"        # sem espera entre chamadas da IA no
 os.environ["AGENDA_AO_ACESSAR"] = "0"
 os.environ["VOTACOES_AO_VIVO"] = "0"       # a tela de Votações não consulta a API ao vivo nos testes (salvo no teste próprio)
 os.environ["VOTACOES_API"] = "0"           # a coleta de votações não completa pela API nos testes (salvo no teste próprio)
+os.environ["SIMBOLICAS_REQUERIMENTOS"] = "0"  # as provisórias não listam requerimentos na API nos testes
 os.environ["CLIPPING_TRAMITACAO"] = "0"     # a coleta não lê tramitações na API da Câmara nos testes     # a tela da agenda não chama a API da Câmara nos testes
 os.environ.pop("RAILWAY_ENVIRONMENT", None)
 os.environ.pop("CEAP_REAJUSTES", None)
@@ -4271,6 +4272,55 @@ def test_simbolicas_provisorias_pela_tramitacao():
         with engine.begin() as c:
             c.execute(text("DELETE FROM plenario_pautas WHERE evento_id = 999001"))
             c.execute(text("DELETE FROM votacoes_simbolicas WHERE id = '2777010-40' OR id LIKE 'TRAM-%'"))
+
+
+def test_requerimento_de_urgencia_provisorio_fora_da_pauta():
+    """REQ de urgência votado no Plenário, fora do Minha Pauta (caso de 02/12/2026, REQ 3538/2025): a decisão da
+    tramitação do REQ entra como provisória ligada à matéria principal da ementa; o mérito da matéria votado no
+    mesmo dia também; REQ de comissão é ignorado; some quando a oficial ("Aprovado o Requerimento.") sai."""
+    from datetime import date as _date, datetime as _dt
+    import simbolicas_provisorias as sp
+    from db import votacoes_simbolicas
+    dia = _date(2026, 12, 2)
+    reqs = [{"id": 2552505, "siglaTipo": "REQ", "numero": 3538, "ano": 2025,
+             "ementa": "Requer urgência para o 5875/2013 e seus apensados"},
+            {"id": 2654331, "siglaTipo": "REQ", "numero": 386, "ano": 2026, "ementa": "Moção de louvor a PMs do RN"}]
+    trams = {
+        2552505: [{"dataHora": "2026-12-02T13:55", "siglaOrgao": "PLEN", "despacho": "Matéria sobre a Mesa."},
+                  {"dataHora": "2026-12-02T13:55", "siglaOrgao": "PLEN",
+                   "despacho": "Aprovado, por unanimidade, o Requerimento de Urgência (Art. 155 do RICD)."}],
+        2654331: [{"dataHora": "2026-12-02T10:00", "siglaOrgao": "PLEN", "despacho": "Aprovado o Requerimento."}],
+        888001: [{"dataHora": "2026-12-02T13:55", "siglaOrgao": "PLEN", "despacho": "Aprovado o Projeto."}],
+    }
+    lidos = []
+
+    def ler(pid, ini, fim):
+        lidos.append(pid)
+        return trams.get(pid, [])
+    buscar = lambda s, n, a: [(888002, "REQ", "x"), (888001, "PL", "Dispõe sobre Y.")]  # noqa: E731
+    kw = dict(ler=ler, baixar_ws=lambda s, n, a: b"<x/>", listar_reqs=lambda i, f: reqs, buscar=buscar)
+    try:
+        assert sp.atualizar(dia, dia, **kw) == 2
+        assert 2654331 not in lidos                         # moção: requerimento de comissão, nem é lido
+        prov = _q("SELECT id, proposicao_id, sigla_materia, numero_materia, ano_materia, descricao_votacao, aprovacao "
+                  "FROM votacoes_simbolicas WHERE id LIKE 'TRAM-%' ORDER BY descricao_votacao")
+        assert len(prov) == 2 and all(p[1] == 888001 and tuple(p[2:5]) == ("PL", 5875, 2013) for p in prov)
+        assert prov[0][5] == "Aprovado o Projeto"
+        assert prov[1][5] == "Aprovado, por unanimidade, o Requerimento de Urgência (Art. 155 do RICD) (REQ 3538/2025)"
+        assert prov[1][6] in (1, True)
+        assert sp.atualizar(dia, dia, **kw) == 0                                                     # nada mudou
+        lista = metrics.lista_votacoes(metrics.Filtros(dia, dia, opostas=False), simbolicas=True)
+        assert sum(1 for v in lista if v.get("provisoria")) == 2
+        with engine.begin() as c:   # a Câmara publicou a urgência oficial, ligada à matéria: a provisória sai
+            c.execute(votacoes_simbolicas.insert().values(id="888001-5", ano=2026, data=_dt(2026, 12, 2, 18, 20),
+                                                          proposicao_id=888001, sigla_materia="PL",
+                                                          descricao_votacao="Aprovado o Requerimento."))
+        assert sp.atualizar(dia, dia, **kw) == 1
+        assert [r[0] for r in _q("SELECT descricao_votacao FROM votacoes_simbolicas WHERE id LIKE 'TRAM-%'")] == \
+            ["Aprovado o Projeto"]
+    finally:
+        with engine.begin() as c:
+            c.execute(text("DELETE FROM votacoes_simbolicas WHERE id = '888001-5' OR id LIKE 'TRAM-%'"))
 
 
 def test_nominal_provisoria_com_voto_a_voto_do_sitcamaraws():
