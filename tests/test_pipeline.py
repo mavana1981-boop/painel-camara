@@ -24,6 +24,7 @@ os.environ["AGENDA_AO_ACESSAR"] = "0"
 os.environ["VOTACOES_AO_VIVO"] = "0"       # a tela de Votações não consulta a API ao vivo nos testes (salvo no teste próprio)
 os.environ["VOTACOES_API"] = "0"           # a coleta de votações não completa pela API nos testes (salvo no teste próprio)
 os.environ["SIMBOLICAS_REQUERIMENTOS"] = "0"  # as provisórias não listam requerimentos na API nos testes
+os.environ["VOTACOES_PORTAL"] = "0"          # a atualização ao vivo não lê o portal da Câmara nos testes (salvo no teste próprio)
 os.environ["CLIPPING_TRAMITACAO"] = "0"     # a coleta não lê tramitações na API da Câmara nos testes     # a tela da agenda não chama a API da Câmara nos testes
 os.environ.pop("RAILWAY_ENVIRONMENT", None)
 os.environ.pop("CEAP_REAJUSTES", None)
@@ -4438,3 +4439,106 @@ def test_requerimentos_votados_na_tramitacao_da_materia():
         with engine.begin() as c:
             c.execute(text("DELETE FROM plenario_pautas WHERE evento_id = 999003"))
             c.execute(text(f"DELETE FROM votacoes_simbolicas WHERE proposicao_id = {pid}"))
+
+
+_PORTAL_SESSAO = """<div class="resultadoVotacaoNominal"><h3 class="documentFirstHeading tituloPagina">Votação Nominal e Simbólica</h3>
+<ul class="reuniaoDataLocal visualNoMarker"><li><label>Reunião:</label> Sessão Deliberativa Extraordinária</li>
+<li><label>Data/Local:</label> 03/12/2026 - Plenário da Câmara dos Deputados</li></ul>
+<form id="formVotacao"><input type="hidden" name="reuniao" value="85631"/><select id="dropDownReunioes" name="itemVotacao" class="form-control">
+<option value="14051">PL   Nº 4675/2025 - DTQ 9 - PL - EMENDA DE PLENÁRIO Nº 26 (Simbólica)</option>
+<option value="14049" selected="selected">PL   Nº 4675/2025 - REQUERIMENTO DE ADIAMENTO DA VOTAÇÃO (Nominal)</option>
+<option value="14048">PL   Nº 4675/2025 - REQUERIMENTO DE RETIRADA DE PAUTA (Simbólica)</option>
+</select></form><hr/><h4 class="tituloNomePauta"></h4>
+{corpo}</div>"""
+
+_PORTAL_VOTACAO = """<ul class="painelVotos clearedBox">
+<li class="quorum"><span class="label">Quórum votação</span><span class="qtd">4</span></li>
+<li class="sim"><span class="label">Sim</span><span class="qtd">1</span></li>
+<li class="nao"><span class="label">Não</span><span class="qtd">2</span></li>
+<li class="abstencao"><span class="label">Abstenção</span><span class="qtd">0</span></li>
+<li class="obstrucao"><span class="label">Obstrução</span><span class="qtd">0</span></li>
+<li class="votoPresidente"><span class="label">Voto do Presidente</span><span class="qtd">1</span></li>
+<li class="totalVotantes"><span class="label">Total de votantes</span><span class="qtd">4</span></li></ul>
+<div class="painelOrientacaoLiderancas aberto"><div class="containerVotos"><ul>
+<li><span class="lideranca">PL</span><span class="voto sim">Sim</span></li>
+<li><span class="lideranca">PSB</span></li>
+<li><span class="lideranca">Governo</span><span class="voto nao">Não</span></li>
+<li><span class="lideranca">Oposição</span><span class="voto sim">Sim</span></li></ul></div>
+<a class="toggleOrientacaoLiderancas" href="#">Orientação das Lideranças</a></div>
+<h3 class="headSessao-1">Votos</h3><div id="accordion"><div class="partidosContainer"><div class="partido"><h4></h4><div class="titulares"><ul>
+<li><span class="nome">Ana Oposição</span> <span class="nomePartido">(PL-SP)</span><span class="votou">-votou<span class="voto sim">Sim</span></span></li>
+<li><span class="nome">Bruno Governo</span> <span class="nomePartido">(PT-BA)</span><span class="votou">-votou<span class="voto nao">Não</span></span></li>
+<li><span class="nome">Carla Federada</span> <span class="nomePartido">(PCdoB-PE)</span><span class="votou">-votou<span class="voto nao">Não</span></span></li>
+<li><span class="nome">Diego Bloco</span> <span class="nomePartido">(MDB-RS)</span></li>
+<li><span class="nome">Elisa Presidente</span> <span class="nomePartido">(Republican-PB)</span><span class="votou">-votou<span class="voto">Art. 17</span></span></li>
+</ul></div></div></div></div>"""
+
+
+def test_portal_de_votacoes_nominal_com_voto_a_voto():
+    """Página "Votação Nominal e Simbólica" do portal (03/12/2026, PL 4675/2025): a nominal sai lá antes da API,
+    com placar, voto de cada deputado e orientações. Entra como nominal provisória completa ("PT-"); a nominal
+    provisória da tramitação com o mesmo placar não é repetida; some quando a oficial sai."""
+    import json as _json
+    from datetime import date as _date, datetime as _dt
+    import portal_votacoes as pv
+    import simbolicas_provisorias as sp
+    from db import agenda, plenario_pautas, votacoes
+    dia, pid = _date(2026, 12, 3), 2562481
+    sessao = _PORTAL_SESSAO.replace("{corpo}", "")
+    votacao = _PORTAL_SESSAO.replace("{corpo}", _PORTAL_VOTACAO)
+    itens = pv.ler_itens(sessao)
+    assert [(i["item"], i["nominal"], i["sigla"], i["numero"], i["ano"]) for i in itens] == \
+        [(14051, False, "PL", 4675, 2025), (14049, True, "PL", 4675, 2025), (14048, False, "PL", 4675, 2025)]
+    v = pv.ler_votacao(votacao)
+    assert v["dia"] == dia and (v["placar"]["sim"], v["placar"]["nao"]) == (1, 2)
+    assert v["orientacoes"] == [("PL", "Sim"), ("Governo", "Não"), ("Oposição", "Sim")]
+    assert [(x["nome"], x["uf"], x["voto"]) for x in v["votos"]][-1] == ("Elisa Presidente", "PB", "Art. 17")
+    assert len(v["votos"]) == 4                         # quem não votou fica de fora
+
+    pedidos = []
+
+    def baixar(reuniao, item=None):
+        pedidos.append((reuniao, item))
+        if reuniao != 85631:
+            return ""
+        return votacao if item == 14049 else sessao
+    with engine.begin() as c:
+        c.execute(agenda.insert().values(origem="camara", chave="E85631", data="2026-12-03", hora="11:00",
+                                         titulo="Sessão", colegiado="PLEN"))
+        c.execute(plenario_pautas.insert().values(evento_id=85631, data="2026-12-03", titulo="Sessão", itens=_json.dumps(
+            [{"id_principal": str(pid), "projeto": "PL 4675/2025", "ementa": "Mercados digitais."}])))
+    pv.ATIVO = True
+    try:
+        assert pv.atualizar(dia, dia, baixar_=baixar) == 1
+        assert (85631, 14049) in pedidos and (85631, 14051) not in pedidos   # só as nominais são abertas
+        vt = _q("SELECT id, qtd_sim, qtd_nao, aprovacao, proposicao_id, sigla_materia, numero_materia, descricao_votacao "
+                "FROM votacoes WHERE id LIKE 'PT-%'")
+        assert len(vt) == 1 and vt[0][0] == "PT-85631-14049" and tuple(vt[0][1:3]) == (1, 2)
+        assert vt[0][3] in (0, False) and vt[0][4] == pid and (vt[0][5], vt[0][6]) == ("PL", 4675)
+        assert "adiamento da votação" in vt[0][7].lower()
+        assert {r[0]: r[1] for r in _q("SELECT codigo_deputado, voto FROM votos WHERE votacao_id='PT-85631-14049'")} == \
+            {101: "SIM", 102: "NÃO", 103: "NÃO", 105: "ART. 17"}
+        assert len(_q("SELECT * FROM orientacoes WHERE votacao_id='PT-85631-14049'")) == 3
+        lista = metrics.lista_votacoes(metrics.Filtros(dia, dia, opostas=False), simbolicas=True)
+        assert any(x["id"] == "PT-85631-14049" and x.get("provisoria") for x in lista)
+        assert pv.atualizar(dia, dia, baixar_=baixar) == 0                       # nada mudou
+        # a tramitação traz a mesma nominal (mesmo placar): não vira outra provisória
+        trams = {pid: [{"dataHora": "2026-12-03T11:00", "sequencia": 1, "siglaOrgao": "PLEN",
+                        "despacho": "Votação do Requerimento do Dep. X, que solicita adiamento da votação por uma sessão."},
+                       {"dataHora": "2026-12-03T11:00", "sequencia": 2, "siglaOrgao": "PLEN",
+                        "despacho": "Rejeitado o Requerimento. Sim: 1; Não: 2; Total: 4."}]}
+        sp.atualizar(dia, dia, ler=lambda p, i, f: trams.get(p, []), baixar_ws=None, listar_reqs=lambda i, f: [])
+        assert not _q("SELECT id FROM votacoes_simbolicas WHERE id LIKE 'TRAM-N%'")
+        with engine.begin() as c:   # a Câmara publicou a nominal oficial: a do portal sai
+            c.execute(votacoes.insert().values(id="2562481-77", ano=2026, data=_dt(2026, 12, 3, 16, 40), qtd_sim=1,
+                                               qtd_nao=2, proposicao_id=pid))
+        assert pv.atualizar(dia, dia, baixar_=baixar) == 1
+        assert not _q("SELECT id FROM votacoes WHERE id LIKE 'PT-%'")
+        assert not _q("SELECT * FROM votos WHERE votacao_id='PT-85631-14049'")
+    finally:
+        pv.ATIVO = False
+        with engine.begin() as c:
+            c.execute(text("DELETE FROM agenda WHERE chave = 'E85631'"))
+            c.execute(text("DELETE FROM plenario_pautas WHERE evento_id = 85631"))
+            c.execute(text("DELETE FROM votacoes WHERE id IN ('2562481-77') OR id LIKE 'PT-%'"))
+            c.execute(text("DELETE FROM votacoes_simbolicas WHERE proposicao_id = 2562481"))

@@ -837,6 +837,12 @@ def atualizar_votacoes_periodo(inicio, fim, hoje=None) -> int:
             depois = _retrato_periodo(c, ini_a, fim_a)
         total += sum(1 for k, v in depois.items() if antes.get(k) != v)
         log.info("votações ao vivo %s a %s: %d lida(s) da API", ini_a, fim_a, len(api["votacoes"]))
+    # nominais que já saíram no painel do Plenário (portal da Câmara), com voto a voto, antes da API
+    try:
+        import portal_votacoes
+        total += portal_votacoes.atualizar(inicio, fim)
+    except Exception as e:
+        log.warning("portal de votações %s a %s: %s", inicio, fim, e)
     # simbólicas que a Câmara ainda não publicou em /votacoes, achadas na tramitação das matérias da pauta
     try:
         import simbolicas_provisorias

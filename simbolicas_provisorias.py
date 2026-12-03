@@ -161,6 +161,8 @@ def _oficiais(conn, inicio, fim):
         q = select(t.c.proposicao_id, t.c.descricao_votacao, t.c.data).where(t.c.data >= a, t.c.data < b,
                                                                      t.c.proposicao_id.is_not(None))
         q = q.where(~t.c.id.startswith(PREFIXO if t is votacoes_simbolicas else PREFIXO_WS))
+        if t is votacoes:
+            q = q.where(~t.c.id.startswith("PT-"))   # nominais do portal: comparadas pelo placar
         for pid, desc, dt in conn.execute(q):
             out.setdefault(pid, []).append((_plano(desc), dt))
     return out
@@ -350,6 +352,11 @@ def atualizar(inicio: date, fim: date, ler=None, baixar_ws=None, listar_reqs=Non
     with engine.connect() as c:
         itens = _itens_pauta(c, inicio, fim)
         oficiais = _oficiais(c, inicio, fim)
+        try:   # nominais já gravadas pelo painel do portal (com voto a voto): a tramitação não as repete
+            import portal_votacoes
+            do_portal = portal_votacoes.placares_do_portal(c, inicio, fim)
+        except Exception:
+            do_portal = set()
         reqs = _requerimentos(c, inicio, fim, itens, listar_reqs, buscar) if listar_reqs else []
     novas = {}
     decididos_por_req = {}   # pid -> [(dia, aprovação)] já vindos da tramitação do REQ numerado
@@ -369,6 +376,8 @@ def atualizar(inicio: date, fim: date, ler=None, baixar_ws=None, listar_reqs=Non
         m = _PROJ.match(projeto or "")
         for n, d in enumerate(decisoes_na_tramitacao(trams, inicio, fim, requerimento=True)):
             if _ja_oficial(d, oficiais.setdefault(pid, [])):
+                continue
+            if d["placar"] and (d["data"].date(), *d["placar"]) in do_portal:
                 continue
             decididos_por_req.setdefault(pid, []).append((d["data"].date(), d["aprovacao"]))
             pre = PREFIXO_NOMINAL if d["placar"] else PREFIXO
@@ -396,6 +405,8 @@ def atualizar(inicio: date, fim: date, ler=None, baixar_ws=None, listar_reqs=Non
                     ja.remove(chave)
                     continue
             if _ja_oficial(d, oficiais.setdefault(pid, [])):
+                continue
+            if d["placar"] and (d["data"].date(), *d["placar"]) in do_portal:
                 continue
             if d["placar"] and m and baixar_ws:   # voto a voto no serviço antigo da Câmara
                 try:
