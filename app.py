@@ -231,8 +231,9 @@ _ao_vivo = {}   # (inicio, fim) -> {"status": "rodando"|"pronto"|"erro", "quando
 def _janela_ao_vivo(f, hoje=None):
     """Trecho do filtro que vale conferir na API: a parte dele dentro dos últimos AO_VIVO_DIAS dias.
     Sem data no filtro: ontem e hoje (a sessão pode passar da meia-noite)."""
-    from datetime import date, timedelta
-    hoje = hoje or date.today()
+    from datetime import timedelta
+    import collector
+    hoje = hoje or collector.hoje_brasilia()
     if f.fim and f.fim < hoje - timedelta(days=AO_VIVO_DIAS):
         return None
     ini = max(f.inicio or hoje - timedelta(days=1), hoje - timedelta(days=AO_VIVO_DIAS))
@@ -551,7 +552,9 @@ def _carga_inicial_em_segundo_plano():
 
 
 def precisa_atualizar(agora=None, ultima=None):
-    """Atualiza uma vez por dia, a partir das 6h de Brasília, se a última coleta tem mais de 20h."""
+    """Atualiza uma vez por dia, a partir das 6h de Brasília, se a última coleta foi antes das 6h de hoje.
+    (Antes valia "mais de 20h desde a última": o horário escorregava para a tarde e a coleta, que segura
+    a trava por ~25 min, caía no meio da sessão e travava as consultas ao vivo das votações.)"""
     from datetime import datetime, timedelta, timezone
     brt = timezone(timedelta(hours=-3))
     agora = agora or datetime.now(brt)
@@ -567,7 +570,8 @@ def precisa_atualizar(agora=None, ultima=None):
         return True
     if dt.tzinfo is None:          # gravada no relógio do servidor (UTC no Railway)
         dt = dt.replace(tzinfo=timezone.utc)
-    return agora - dt > timedelta(hours=20)
+    seis_horas = agora.replace(hour=6, minute=0, second=0, microsecond=0)
+    return dt < seis_horas
 
 
 def radar_se_preciso():

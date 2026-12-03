@@ -28,7 +28,7 @@ import tempfile
 import time
 import zipfile
 from collections import Counter, defaultdict
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import requests
 from sqlalchemy import delete, func, insert, select, update
@@ -644,10 +644,25 @@ def _linhas_orientacoes_api(vid):
     return saida
 
 
+def hoje_brasilia():
+    """Data de hoje em Brasília (o servidor do Railway roda em UTC: depois das 21h já seria amanhã)."""
+    return (datetime.now(timezone.utc) - timedelta(hours=3)).date()
+
+
+# simbólicas de dias anteriores já lidas neste processo: não mudam mais, não precisam ser relidas a cada
+# consulta ao vivo (eram ~100 votações relidas toda vez, e a consulta levava minutos)
+_SIMBOLICAS_LIDAS = set()
+
+
+def _dia_da_votacao(v):
+    d = _dt(v.get("dataHoraRegistro")) or _dt(v.get("data"))
+    return d.date() if d else None
+
+
 def votacoes_pela_api(ano, desde, ja=(), hoje=None):
     """Votações nominais do Plenário de `desde` até hoje, lidas da API e devolvidas no mesmo formato
     das linhas dos arquivos anuais (para passar por gravar_votacoes_ano). Falha da API propaga."""
-    hoje = hoje or date.today()
+    hoje = hoje or hoje_brasilia()
     ini, fim = max(desde, date(ano, 1, 1)), min(hoje, date(ano, 12, 31))
     out = {n: [] for n in _NOMES_VOT}
     lista, d = [], ini
@@ -662,8 +677,13 @@ def votacoes_pela_api(ano, desde, ja=(), hoje=None):
             continue
         if ORGAO_VOTACOES and (v.get("siglaOrgao") or "").upper() != ORGAO_VOTACOES:
             continue
+        dia = _dia_da_votacao(v)
+        if vid in _SIMBOLICAS_LIDAS and dia and dia < hoje:
+            continue
         vistos.add(vid)
         votos_ = paginado(f"/votacoes/{vid}/votos")
+        if not votos_:
+            _SIMBOLICAS_LIDAS.add(vid)
         det = (get_json(f"/votacoes/{vid}") or {}).get("dados") or {}
         cont = Counter()
         for x in votos_:
@@ -798,7 +818,7 @@ def atualizar_votacoes_periodo(inicio, fim, hoje=None) -> int:
     sem esperar a coleta diária nem o arquivo anual. As já completas (com votos e orientações) não são
     relidas; as simbólicas e as que ainda vieram sem orientação são conferidas de novo.
     Devolve quantas votações (nominais ou simbólicas) entraram ou mudaram."""
-    hoje = hoje or date.today()
+    hoje = hoje or hoje_brasilia()
     fim = min(fim, hoje)
     total = 0
     for ano in range(inicio.year, fim.year + 1):

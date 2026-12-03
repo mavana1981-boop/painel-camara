@@ -718,6 +718,9 @@ def test_agendador_diario():
     assert painel.precisa_atualizar(manha, "2026-10-20T09:00:00")
     assert not painel.precisa_atualizar(manha, "2026-10-21T09:30:00")
     assert not painel.precisa_atualizar(datetime(2026, 10, 21, 4, 0, tzinfo=brt), "2026-10-19T09:00:00")
+    # coleta de ontem à tarde: hoje roda de manhã, e não de novo à tarde (no meio da sessão)
+    assert painel.precisa_atualizar(datetime(2026, 12, 3, 6, 10, tzinfo=brt), "2026-12-02T18:04:00")
+    assert not painel.precisa_atualizar(datetime(2026, 12, 3, 15, 0, tzinfo=brt), "2026-12-03T09:15:00")
 
 
 
@@ -4166,8 +4169,13 @@ def test_votacoes_ao_vivo_grava_so_o_periodo():
         assert n == 0                                       # nada mudou: a página não recarrega à toa
         assert f"/votacoes/{nova}/votos" not in pedidos and f"/votacoes/{simb}/votos" in pedidos
         assert {r[0] for r in _q("SELECT id FROM votacoes")} == depois
+        # no dia seguinte a simbólica de ontem, já lida, não é relida a cada consulta
+        pedidos.clear()
+        collector.atualizar_votacoes_periodo(_date(2025, 11, 24), _date(2025, 11, 25), hoje=_date(2025, 11, 25))
+        assert f"/votacoes/{simb}/votos" not in pedidos
     finally:
         collector.paginado, collector.get_json = orig_pag, orig_get
+        collector._SIMBOLICAS_LIDAS.clear()
         with engine.begin() as c:
             c.execute(text(f"DELETE FROM votos WHERE votacao_id='{nova}'"))
             c.execute(text(f"DELETE FROM orientacoes WHERE votacao_id='{nova}'"))
