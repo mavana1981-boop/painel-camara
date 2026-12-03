@@ -78,12 +78,20 @@ def _frases(desp):
     return [f.strip() for f in re.split(r"(?<=[.;])\s+(?=[A-ZÀ-Ý])", desp or "") if f.strip()]
 
 
-def decisoes_na_tramitacao(trams, inicio: date, fim: date, requerimento=False):
+_VOTACAO_DO_REQ = re.compile(r"^\s*vota[cç][aã]o d[oe]s? requerimentos?\b", re.I)
+
+
+def decisoes_na_tramitacao(trams, inicio: date, fim: date, requerimento=False, requerimentos_da_materia=False):
     """Tramitações (API v2) → decisões do Plenário entre inicio e fim: [{data, texto, aprovacao}].
-    requerimento=True: tramitação de um REQ — vale a decisão sobre o próprio requerimento."""
+    requerimento=True: tramitação de um REQ — vale a decisão sobre o próprio requerimento.
+    requerimentos_da_materia=True: na tramitação da matéria, também as decisões sobre requerimentos
+    votados nela (retirada de pauta, adiamento, votação nominal...), que em geral não têm REQ numerado:
+    "Rejeitado o Requerimento." vem logo depois de "Votação do Requerimento do Dep. X, que solicita...",
+    que entra no texto. Essas vêm marcadas com sobre_requerimento=True."""
     aprov, rejeit = (_APROV_REQ, _REJEIT_REQ) if requerimento else (_APROV, _REJEIT)
-    out = []
-    for t in sorted((t for t in trams or [] if isinstance(t, dict)), key=lambda t: t.get("dataHora") or ""):
+    out, contexto = [], ""
+    for t in sorted((t for t in trams or [] if isinstance(t, dict)),
+                    key=lambda t: (t.get("dataHora") or "", int(t.get("sequencia") or 0))):
         if (t.get("siglaOrgao") or "").strip().upper() != "PLEN":
             continue
         try:
@@ -93,8 +101,20 @@ def decisoes_na_tramitacao(trams, inicio: date, fim: date, requerimento=False):
         if not inicio <= dh.date() <= fim:
             continue
         desp = re.sub(r"\s+", " ", t.get("despacho") or "")
+        if requerimentos_da_materia and _VOTACAO_DO_REQ.match(desp):
+            contexto = re.sub(r"^\s*vota[cç][aã]o d[oe]s?\s+", "", desp, flags=re.I).strip().rstrip(".")
+            contexto = contexto[:1].upper() + contexto[1:]
+            continue
         frases = _frases(desp)
-        idx = [i for i, f in enumerate(frases) if aprov.match(_plano(f)) or rejeit.match(_plano(f))]
+
+        def _tipo(f):
+            pf = _plano(f)
+            if aprov.match(pf) or rejeit.match(pf):
+                return "materia"
+            if requerimentos_da_materia and (_APROV_REQ.match(pf) or _REJEIT_REQ.match(pf)):
+                return "req"
+            return None
+        idx = [i for i, f in enumerate(frases) if _tipo(f)]
         for k, i in enumerate(idx):
             p = _plano(frases[i])
             # placar da decisão: na própria frase ou nas seguintes, até a próxima decisão
@@ -103,8 +123,18 @@ def decisoes_na_tramitacao(trams, inicio: date, fim: date, requerimento=False):
             texto = frases[i]
             if m:   # tira o placar do texto da decisão, se vier na mesma frase
                 texto = re.split(r"\s*\bSim\s*:", texto)[0]
-            out.append({"data": dh, "texto": texto.strip().rstrip(".;,")[:600], "aprovacao": bool(aprov.match(p)),
-                        "placar": (int(m.group(1)), int(m.group(2))) if m else None})
+            texto = texto.strip().rstrip(".;,")
+            sobre_req = _tipo(frases[i]) == "req"
+            if sobre_req:
+                if contexto:
+                    texto = f"{texto} — {contexto}"
+                contexto = ""
+            d = {"data": dh, "texto": texto[:600],
+                 "aprovacao": bool(aprov.match(p) or (sobre_req and _APROV_REQ.match(p))),
+                 "placar": (int(m.group(1)), int(m.group(2))) if m else None}
+            if sobre_req:
+                d["sobre_requerimento"] = True
+            out.append(d)
     return out
 
 
@@ -146,9 +176,16 @@ def _chave(txt):
 
 def _ja_oficial(d, oficiais):
     """Já existe votação oficial da matéria com o mesmo resultado. (A hora não serve para comparar: na
-    tramitação do Plenário todas as entradas levam a hora de abertura da sessão.)"""
+    tramitação do Plenário todas as entradas levam a hora de abertura da sessão.)
+    Cada oficial cobre uma decisão só (é retirada da lista): três "Rejeitado o Requerimento" no dia e uma
+    oficial publicada → as outras duas continuam provisórias."""
     p = _chave(d["texto"])[:22]
-    return any(o and (_chave(o).startswith(p) or p.startswith(_chave(o)[:22])) for o, _ in oficiais)
+    for k, (o, _) in enumerate(oficiais):
+        if o and (_chave(o).startswith(p) or p.startswith(_chave(o)[:22])):
+            if isinstance(oficiais, list):
+                oficiais.pop(k)
+            return True
+    return False
 
 
 def _listar_requerimentos(inicio, fim):
@@ -315,6 +352,7 @@ def atualizar(inicio: date, fim: date, ler=None, baixar_ws=None, listar_reqs=Non
         oficiais = _oficiais(c, inicio, fim)
         reqs = _requerimentos(c, inicio, fim, itens, listar_reqs, buscar) if listar_reqs else []
     novas = {}
+    decididos_por_req = {}   # pid -> [(dia, aprovação)] já vindos da tramitação do REQ numerado
     # matéria principal de requerimento votado no período: o mérito pode ter sido votado no mesmo dia, fora da pauta
     vistos = {pid for pid, _, _ in itens}
     for _, _, _, mat in reqs:
@@ -330,8 +368,9 @@ def atualizar(inicio: date, fim: date, ler=None, baixar_ws=None, listar_reqs=Non
         pid, projeto, ementa = mat or (rid, req, rementa)
         m = _PROJ.match(projeto or "")
         for n, d in enumerate(decisoes_na_tramitacao(trams, inicio, fim, requerimento=True)):
-            if _ja_oficial(d, oficiais.get(pid, ())):
+            if _ja_oficial(d, oficiais.setdefault(pid, [])):
                 continue
+            decididos_por_req.setdefault(pid, []).append((d["data"].date(), d["aprovacao"]))
             pre = PREFIXO_NOMINAL if d["placar"] else PREFIXO
             vid = f"{pre}{pid}-R{rid % 100000}-{d['data']:%m%d}{n}"[:30]
             texto = d["texto"] if mat is None else f"{d['texto']} ({req})"
@@ -349,8 +388,14 @@ def atualizar(inicio: date, fim: date, ler=None, baixar_ws=None, listar_reqs=Non
             log.warning("tramitação de %s (%s): %s", projeto, pid, e)
             continue
         m = _PROJ.match(projeto or "")
-        for n, d in enumerate(decisoes_na_tramitacao(trams, inicio, fim)):
-            if _ja_oficial(d, oficiais.get(pid, ())):
+        for n, d in enumerate(decisoes_na_tramitacao(trams, inicio, fim, requerimentos_da_materia=True)):
+            if d.get("sobre_requerimento"):
+                ja = decididos_por_req.get(pid) or []
+                chave = (d["data"].date(), d["aprovacao"])
+                if chave in ja:   # o mesmo requerimento já entrou pela tramitação do REQ
+                    ja.remove(chave)
+                    continue
+            if _ja_oficial(d, oficiais.setdefault(pid, [])):
                 continue
             if d["placar"] and m and baixar_ws:   # voto a voto no serviço antigo da Câmara
                 try:

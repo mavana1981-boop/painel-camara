@@ -4385,3 +4385,56 @@ def test_nominal_provisoria_com_voto_a_voto_do_sitcamaraws():
             c.execute(text("DELETE FROM votacoes_simbolicas WHERE id LIKE 'TRAM-%'"))
             c.execute(text("DELETE FROM votos WHERE votacao_id LIKE 'WS-%'"))
             c.execute(text("DELETE FROM orientacoes WHERE votacao_id LIKE 'WS-%'"))
+
+
+def test_requerimentos_votados_na_tramitacao_da_materia():
+    """PL 4675/2025 em 03/12/2026: retirada de pauta, adiamento e votação nominal pedidos em Plenário, sem REQ
+    numerado, aparecem só na tramitação da matéria ("Votação do Requerimento do Dep. X, que solicita..." e depois
+    "Rejeitado o Requerimento."). Cada decisão entra como provisória, com o pedido no texto; a nominal com placar."""
+    import json as _json
+    from datetime import date as _date, datetime as _dt
+    import simbolicas_provisorias as sp
+    from db import plenario_pautas, votacoes_simbolicas
+    dia = _date(2026, 12, 3)
+    pid = 2562481
+    with engine.begin() as c:
+        c.execute(plenario_pautas.insert().values(evento_id=999003, data="2026-12-03", titulo="Sessão", itens=_json.dumps(
+            [{"id_principal": str(pid), "projeto": "PL 4675/2025", "ementa": "Mercados digitais."}])))
+    h = "2026-12-03T11:00"
+    t = lambda seq, desp: {"dataHora": h, "sequencia": seq, "siglaOrgao": "PLEN", "despacho": desp}  # noqa: E731
+    trams = {pid: [
+        t(23, "Discussão em turno único."),
+        t(24, "Votação do Requerimento do Dep. Sóstenes Cavalcante, que solicita votação nominal para o Requerimento de retirada de pauta."),
+        t(25, "Rejeitado o Requerimento."),
+        t(26, "Votação do Requerimento do Dep. Sóstenes Cavalcante, que solicita a retirada de pauta deste Projeto de Lei."),
+        t(27, "Encaminhou a Votação a Deputada Soraya Santos (PL/RJ)."),
+        t(28, "Rejeitado o Requerimento."),
+        t(30, "Votação do Requerimento do Dep. Sóstenes Cavalcante, que solicita o adiamento da discussão por uma sessão."),
+        t(31, "Retirado pelo autor."),
+        t(36, "Encerrada a discussão."),
+        t(39, "Votação do Requerimento do Dep. Sóstenes Cavalcante, que solicita adiamento da votação por uma sessão."),
+        t(41, "Rejeitado o Requerimento. Sim: 166; Não: 277; Abstenção: 2; Total: 445."),
+        t(42, "Votação em turno único."),
+    ]}
+    kw = dict(ler=lambda p, i, f: trams.get(p, []), baixar_ws=lambda s, n, a: b"<x/>", listar_reqs=lambda i, f: [])
+    try:
+        assert sp.atualizar(dia, dia, **kw) == 3
+        prov = _q("SELECT id, descricao_votacao, aprovacao, etapa FROM votacoes_simbolicas "
+                  f"WHERE proposicao_id = {pid} AND id LIKE 'TRAM-%' ORDER BY id")
+        textos = sorted(p[1] for p in prov)
+        assert any("retirada de pauta deste Projeto" in x for x in textos)
+        assert any("votação nominal para o Requerimento" in x for x in textos)
+        assert all(x.startswith("Rejeitado o Requerimento — Requerimento do Dep. Sóstenes") for x in textos)
+        assert all(p[2] in (0, False) for p in prov)
+        nom = [p for p in prov if p[0].startswith("TRAM-N")]
+        assert len(nom) == 1 and "adiamento da votação" in nom[0][1] and "166" in nom[0][3]
+        with engine.begin() as c:   # a Câmara publica uma delas: só aquela sai
+            c.execute(votacoes_simbolicas.insert().values(id="2562481-9", ano=2026, data=_dt(2026, 12, 3, 15, 0),
+                                                          proposicao_id=pid, sigla_materia="PL",
+                                                          descricao_votacao="Rejeitado o Requerimento."))
+        assert sp.atualizar(dia, dia, **kw) == 1
+        assert len(_q(f"SELECT id FROM votacoes_simbolicas WHERE proposicao_id = {pid} AND id LIKE 'TRAM-%'")) == 2
+    finally:
+        with engine.begin() as c:
+            c.execute(text("DELETE FROM plenario_pautas WHERE evento_id = 999003"))
+            c.execute(text(f"DELETE FROM votacoes_simbolicas WHERE proposicao_id = {pid}"))
