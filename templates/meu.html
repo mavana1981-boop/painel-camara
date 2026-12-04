@@ -388,6 +388,19 @@ document.getElementById('xd-n').textContent=n+' na lista';}
       <input type="hidden" name="acao" value="pref_notif"><input type="hidden" name="valor" value="{{ modo_notif }}"><button class="mini">Salvar como padrão</button></form>{% endif %}
     <span class="nt-total">{{ notif.total }} mudança{{ 's' if notif.total != 1 }}</span>
   </div>
+  {% if situacoes_prop %}
+  <form class="nt-imprimir" method="get" action="{{ url_for('meu.situacao_pdf', cod=cod) }}" target="_blank"
+        style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0 4px;padding:10px 12px;border:1px solid var(--linha,#dfe5ea);border-radius:10px">
+    <b style="display:flex;align-items:center;gap:6px">{{ ic('imprimir') }} Imprimir proposições por situação</b>
+    <select name="situacao" style="max-width:100%">
+      <option value="">Todas as situações (agrupadas)</option>
+      {% for sit, n in situacoes_prop %}<option value="{{ sit }}">{{ sit }} ({{ n }})</option>{% endfor %}
+    </select>
+    <label style="font-size:13px"><input type="checkbox" name="coautoria" value="1" checked> incluir coautorias</label>
+    <input type="hidden" name="coautoria" value="0">
+    <button class="mini" type="submit">Gerar PDF</button>
+  </form>
+  {% endif %}
   {% if modo_notif == 'tipo' %}
   <div class="nt-grupos">
   {% for t in notif.tipos %}

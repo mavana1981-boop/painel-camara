@@ -5135,3 +5135,41 @@ def test_semana_real_32_proposicoes_sem_repeticao():
             c.execute(text(f"DELETE FROM votos WHERE votacao_id IN (SELECT id FROM votacoes WHERE ano = {A})"))
             c.execute(text(f"DELETE FROM votacoes WHERE ano = {A}"))
             c.execute(text(f"DELETE FROM votacoes_simbolicas WHERE ano = {A}"))
+
+
+def test_meu_pdf_proposicoes_por_situacao():
+    """Notificações do Meu Parlamentar: imprimir em PDF as proposições do parlamentar numa situação
+    ("Pronta para Pauta") ou em todas, agrupadas; com ou sem coautorias; só as em tramitação."""
+    import io as _io
+    from pypdf import PdfReader
+    import meu
+    from db import autorias, processos
+    from sqlalchemy import insert as ins
+    linhas = [(7800001, "PL 10/2026", "Pronta para Pauta", True, True, "2026-11-01"),
+              (7800002, "PL 11/2026", "Pronta para Pauta", False, True, "2026-10-01"),
+              (7800003, "PL 12/2026", "Aguardando Parecer", True, True, "2026-09-01"),
+              (7800004, "PL 13/2026", "Pronta para Pauta", True, False, "2026-08-01")]   # arquivada: fora
+    try:
+        with engine.begin() as c:
+            for pid, ident, sit, princ, tram, ds in linhas:
+                c.execute(ins(processos).values(id=pid, identificacao=ident, sigla="PL", situacao=sit,
+                                                tramitando=tram, data_situacao=ds, ementa=f"Ementa do {ident}",
+                                                regime="Ordinário (Art. 151, III, RICD)", orgao="PLEN"))
+                c.execute(ins(autorias).values(processo_id=pid, codigo_deputado=101, principal=princ))
+        assert ("Pronta para Pauta", 2) in meu.situacoes_do_parlamentar(101)
+        assert [r["identificacao"] for r in meu.proposicoes_situacao(101, "Pronta para Pauta", False)] == ["PL 10/2026"]
+        cli = _cliente()
+        r = cli.get("/meu/101/situacao.pdf?situacao=Pronta+para+Pauta&coautoria=1&coautoria=0")
+        assert r.status_code == 200 and r.data[:4] == b"%PDF"
+        txt = "".join(p.extract_text() for p in PdfReader(_io.BytesIO(r.data)).pages)
+        assert "PL 10/2026" in txt and "PL 11/2026" in txt and "PL 12/2026" not in txt and "PL 13/2026" not in txt
+        assert txt.index("PL 11/2026") < txt.index("PL 10/2026")        # parada há mais tempo primeiro
+        r = cli.get("/meu/101/situacao.pdf?coautoria=0")                 # todas, só autoria
+        txt = "".join(p.extract_text() for p in PdfReader(_io.BytesIO(r.data)).pages)
+        assert "Aguardando Parecer" in txt and "PL 12/2026" in txt and "PL 11/2026" not in txt
+        html = cli.get("/meu/101?secao=notificacoes").get_data(as_text=True)
+        assert "Imprimir proposições por situação" in html and "Pronta para Pauta (2)" in html
+    finally:
+        with engine.begin() as c:
+            c.execute(text("DELETE FROM autorias WHERE processo_id BETWEEN 7800001 AND 7800004"))
+            c.execute(text("DELETE FROM processos WHERE id BETWEEN 7800001 AND 7800004"))

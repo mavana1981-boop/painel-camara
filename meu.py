@@ -831,6 +831,42 @@ def notificacoes_agrupadas(cod, dias=0):
             "recentes": sum(1 for n in itens if n["recente"])}
 
 
+# ---------------- proposições por situação (PDF das notificações) ----------------
+
+def proposicoes_situacao(cod, situacao="", coautoria=True):
+    """Proposições em tramitação de que o parlamentar é autor (e coautor, se pedido), com a situação atual.
+    situacao vazia = todas."""
+    sql = """SELECT pr.id, pr.identificacao, pr.ementa, pr.situacao, pr.data_situacao, pr.regime, pr.orgao,
+                    pr.url, a.principal, d.nome AS relator_nome, d.partido AS relator_partido, d.uf AS relator_uf
+             FROM autorias a JOIN processos pr ON pr.id = a.processo_id
+             LEFT JOIN deputados d ON d.codigo = pr.relator_id
+             WHERE a.codigo_deputado = :c AND pr.tramitando"""
+    p = {"c": cod}
+    if not coautoria:
+        sql += " AND a.principal"
+    if situacao:
+        sql += " AND TRIM(COALESCE(pr.situacao, '')) = :s"
+        p["s"] = situacao.strip()
+    with engine.connect() as c:
+        rows = [dict(r) for r in c.execute(text(sql), p).mappings()]
+    for r in rows:
+        r["principal"] = bool(r["principal"])
+        if r.get("relator_nome"):
+            r["relator"] = r["relator_nome"] + (f" ({r['relator_partido']}-{r['relator_uf']})"
+                                                if r.get("relator_partido") else "")
+    return rows
+
+
+def situacoes_do_parlamentar(cod):
+    """[(situação, nº de proposições em tramitação)], da mais numerosa para a menos."""
+    cont = {}
+    for r in proposicoes_situacao(cod):
+        k = (r.get("situacao") or "").strip()
+        if k:
+            cont[k] = cont.get(k, 0) + 1
+    return sorted(cont.items(), key=lambda kv: (-kv[1], kv[0]))
+
+
 # ---------------- radar → solicitações ----------------
 
 STATUS_RADAR_SOL = {"Pendente": "aberta", "Em análise": "andamento", "Ação efetuada": "concluida"}
@@ -1087,6 +1123,7 @@ def painel(cod):
             else pref("notif_modo", "tipo")
         ctx["periodo_notif"] = request.args.get("periodo", type=int) if request.args.get("periodo", type=int) in (7, 30) else 0
         ctx["notif"] = notificacoes_agrupadas(cod, ctx["periodo_notif"])
+        ctx["situacoes_prop"] = situacoes_do_parlamentar(cod)
         ctx["padrao_notif"] = pref("notif_modo", "tipo")
     elif secao == "solicitacoes":
         ctx["filtro_status"] = request.args.get("status", "")
@@ -1481,6 +1518,29 @@ def agenda_pdf(cod):
                   .decode().lower()).strip("-") or str(cod)
     resp = send_file(io.BytesIO(pdf), mimetype="application/pdf", as_attachment=False,
                      download_name=f"agenda-{nome}-{inicio:%Y%m%d}{'' if fim == inicio else f'-{fim:%Y%m%d}'}.pdf")
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@bp.route("/<int:cod>/situacao.pdf")
+def situacao_pdf(cod):
+    """Proposições do parlamentar numa situação (ou em todas, agrupadas), em PDF."""
+    import situacao_pdf as sp
+    _exigir_acesso(cod)
+    s = paineis.deputado(cod)
+    if not s:
+        abort(404)
+    situacao = (request.args.get("situacao") or "").strip()[:200]
+    coaut = request.args.get("coautoria", "1") == "1"
+    props = proposicoes_situacao(cod, situacao, coaut)
+    rotulo = (situacao or "Todas as situações") + ("" if coaut else " · só autoria")
+    pdf = sp.gerar(s, props, rotulo, agora=agora_brt())
+    nome = re.sub(r"[^a-z0-9]+", "-", unicodedata.normalize("NFKD", s.get("nome") or "").encode("ascii", "ignore")
+                  .decode().lower()).strip("-") or str(cod)
+    sit = re.sub(r"[^a-z0-9]+", "-", unicodedata.normalize("NFKD", situacao or "todas").encode("ascii", "ignore")
+                 .decode().lower()).strip("-")[:40]
+    resp = send_file(io.BytesIO(pdf), mimetype="application/pdf", as_attachment=False,
+                     download_name=f"proposicoes-{sit}-{nome}.pdf")
     resp.headers["Cache-Control"] = "no-store"
     return resp
 
