@@ -488,7 +488,7 @@ def _decisiva(vots):
 
 def balanco(lista):
     """Números do período para o topo do relatório."""
-    b = {"materias": len(lista), "apr_nominal": 0, "apr_simbolica": 0, "rejeitadas": 0, "outras": 0,
+    b = {"materias": len(lista), "apr_nominal": 0, "apr_simbolica": 0, "rejeitadas": 0, "urgencias": 0, "outras": 0,
          "vot_nominais": 0, "vot_simbolicas": 0}
     for d in lista:
         vs = d["votacoes"]
@@ -497,7 +497,10 @@ def balanco(lista):
         x = _decisiva(vs)
         aprov = x["votacao"].get("aprovacao") if x else None
         if x is None or aprov is None:
-            b["outras"] += 1
+            if any(y["votacao"].get("tipo_etapa") == "Urgência" and y["votacao"].get("aprovacao") for y in vs):
+                b["urgencias"] += 1      # só a urgência no período: a matéria ainda vai ser votada
+            else:
+                b["outras"] += 1
         elif not aprov:
             b["rejeitadas"] += 1
         elif x.get("simbolica"):
@@ -597,6 +600,8 @@ def gerar_varios(lista, agora=None, aviso=None, inicio=None, fim=None):
             (b["apr_simbolica"], "aprovadas simbolicamente")]
     if b["rejeitadas"]:
         cels.append((b["rejeitadas"], "rejeitadas"))
+    if b["urgencias"]:
+        cels.append((b["urgencias"], "com urgência aprovada"))
     if b["outras"]:
         cels.append((b["outras"], "só com outras votações (requerimentos, emendas...)"))
     num = ParagraphStyle("bn", fontName="Helvetica-Bold", fontSize=22, leading=26, textColor=AZUL)
