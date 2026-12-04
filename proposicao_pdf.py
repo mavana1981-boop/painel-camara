@@ -2,7 +2,7 @@
 
 Reúne o que o painel sabe da matéria: ficha (ementa, autoria, regime, situação, relator), todas as
 votações nominais do Plenário (etapa, resultado, placar, orientações das lideranças, votos por partido
-e quem votou contra a orientação do próprio partido) e o histórico de mudanças de situação.
+e quem votou contra a orientação do próprio partido). (O quadro de mudanças de situação saiu a pedido.)
 Mesmo cabeçalho dos outros PDFs do painel.
 """
 import io
@@ -472,15 +472,6 @@ def _corpo(d, st, larg, cab_fundo, cor_cl, compacto=False):
         hist += [Paragraph("Votações no Plenário", st["sec"]),
                  Paragraph("O painel não tem votação desta proposição no Plenário (no período).", st["meta"]),
                  Spacer(1, 4 * mm)]
-    if d["historico"]:
-        linhas = [[Paragraph(f"<b>{h}</b>", st["cel"]) for h in ("Data", "Situação anterior", "Nova situação")]]
-        for h in d["historico"]:
-            linhas.append([Paragraph(_br(h["data_situacao"] or h["detectado_em"]), st["cel"]),
-                           Paragraph(_p(h["situacao_anterior"]), st["cel"]),
-                           Paragraph(_p(h["situacao_nova"]), st["celb"])])
-        w = [24 * mm, (larg - 24 * mm) / 2, (larg - 24 * mm) / 2]
-        hist += [CondPageBreak(40 * mm), Paragraph("Mudanças de situação acompanhadas pelo painel", st["sec"]),
-                 _tabela(linhas, w, cab_fundo)]
     return hist
 
 
