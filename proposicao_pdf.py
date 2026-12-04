@@ -23,6 +23,11 @@ from agenda_pdf import CASA, LINHA, META, TEXTO, _Numerado, _p, fazer_cabecalho
 from db import INSTITUCIONAIS, engine
 
 
+def _agora_br():
+    from agenda_pdf import agora_brasilia
+    return agora_brasilia()
+
+
 # ---------------- dados ----------------
 
 def _br(v, hora=False):
@@ -476,7 +481,7 @@ def _corpo(d, st, larg, cab_fundo, cor_cl, compacto=False):
 
 
 def gerar(d, agora=None):
-    agora = agora or datetime.now()
+    agora = agora or _agora_br()
     cor, cor_esc, cor_cl = (colors.HexColor(CASA[k]) for k in ("cor", "cor_esc", "cor_cl"))
     st = _estilos(cor_esc)
     pr = d["proc"] or {}
@@ -517,7 +522,7 @@ class _Marcador(Flowable):
 def gerar_varios(lista, titulo="Votações no Plenário", sub="", agora=None, aviso=None):
     """Várias matérias num só PDF, uma abaixo da outra: um cabeçalho só e, para cada matéria, um título
     com a situação e as mesmas seções do relatório individual."""
-    agora = agora or datetime.now()
+    agora = agora or _agora_br()
     cor, cor_esc, cor_cl = (colors.HexColor(CASA[k]) for k in ("cor", "cor_esc", "cor_cl"))
     st = _estilos(cor_esc)
     st["mat"] = ParagraphStyle("mat", fontName="Helvetica-Bold", fontSize=19, leading=23, textColor=cor_esc)

@@ -43,6 +43,11 @@ def _plano(s):
     return " ".join(sem_acento(s or "").lower().split())
 
 
+def _agora_br():
+    from agenda_pdf import agora_brasilia
+    return agora_brasilia()
+
+
 # ---------------- textos ----------------
 
 def datas_extenso(datas):
@@ -425,8 +430,13 @@ def _elementos(d, st, larg, compacto=False):
 
 def _fonte(st, agora):
     return [Spacer(1, 2 * mm),
-            Paragraph(f"Fonte: relatório da proposição, Painel da Câmara dos Deputados, {agora:%d/%m/%Y}.",
-                      st["fonte"])]
+            Paragraph(f"Fonte: relatório da proposição, Painel da Câmara dos Deputados, {agora:%d/%m/%Y} às "
+                      f"{agora:%H:%M}" + (f" · versão {_versao()}" if _versao() else "") + ".", st["fonte"])]
+
+
+def _versao():
+    from agenda_pdf import VERSAO
+    return VERSAO
 
 
 def _doc(buf, titulo):
@@ -462,7 +472,7 @@ def _topo():
 
 def gerar(d, agora=None):
     """Uma matéria."""
-    agora = agora or datetime.now()
+    agora = agora or _agora_br()
     st, larg, buf = _estilos(), A4[0] - 36 * mm, io.BytesIO()
     el = _elementos(d, st, larg) + _fonte(st, agora)
     topo = _topo()
@@ -668,7 +678,7 @@ def _plural(n, um, varios):
 def gerar_varios(lista, agora=None, aviso=None, inicio=None, fim=None):
     """Várias matérias no mesmo PDF, uma abaixo da outra (sem página própria), separadas por um fio,
     com o título "Resumo de Plenário" e o balanço do período no começo."""
-    agora = agora or datetime.now()
+    agora = agora or _agora_br()
     st, larg, buf = _estilos(compacto=True), A4[0] - 36 * mm, io.BytesIO()
     if not (inicio or fim):
         datas = [_quando(x["votacao"].get("data")) for d in lista for x in d["votacoes"]]

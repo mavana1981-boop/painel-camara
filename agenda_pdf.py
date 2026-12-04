@@ -23,6 +23,18 @@ from reportlab.platypus import (BaseDocTemplate, Frame, KeepTogether, PageTempla
 log = logging.getLogger(__name__)
 
 # ---- casa legislativa (o mesmo arquivo serve ao Painel do Senado, mudando só este bloco) ----
+import os as _os
+# versão do app que gerou o PDF (commit do deploy no Railway): mostra no rodapé qual versão fez o arquivo
+VERSAO = (_os.environ.get("RAILWAY_GIT_COMMIT_SHA") or "")[:7]
+
+
+def agora_brasilia():
+    """Hora de Brasília (o servidor roda em UTC: o rodapé dizia 17:36 quando eram 14:36)."""
+    from datetime import datetime as _dt
+    from zoneinfo import ZoneInfo
+    return _dt.now(ZoneInfo("America/Sao_Paulo")).replace(tzinfo=None)
+
+
 CASA = {
     "nome": "Câmara dos Deputados",
     "painel": "Painel da Câmara",
@@ -291,7 +303,7 @@ def fazer_cabecalho(nome, sub, foto, rotulo, agora, kicker="A G E N D A   P A R 
         c.setFont("Helvetica", 9)
         c.setFillColor(SUAVE)
         c.drawString(16 * mm, 10 * mm, f"{rodape} · {CASA['painel']} · gerado em "
-                                       f"{agora:%d/%m/%Y} às {agora:%H:%M}")
+                                       f"{agora:%d/%m/%Y} às {agora:%H:%M}" + (f" · versão {VERSAO}" if VERSAO else ""))
         c.restoreState()
         desenhar_logos(c, doc.page, logos)
 
