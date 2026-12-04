@@ -546,7 +546,10 @@ def gerar_varios(lista, titulo="Votações no Plenário", sub="", agora=None, av
     if b["nominais_acessorias"]:
         cels.append((b["nominais_acessorias"], "outras votações nominais (requerimentos, destaques, emendas...)"))
     t = sintese_pdf.grade_cards(cels, larg, st["num"], st["numrot"], cor_cl, None, 0.6)
-    el = [Paragraph("Balanço do período", st["sec"]), t, Spacer(1, 2 * mm),
+    el = [Paragraph("Balanço do período", st["sec"]), t, Spacer(1, 2 * mm)]
+    if sintese_pdf.frase_por_dia(lista):
+        el += [Paragraph(sintese_pdf.frase_por_dia(lista), st["meta"]), Spacer(1, 1 * mm)]
+    el += [
           Paragraph(f"{b['vot_nominais']} votação(ões) nominal(is) e {b['vot_simbolicas']} simbólica(s). A matéria "
                     f"conta como aprovada pela votação do texto-base (ou, sem ela no período, da redação final).",
                     st["meta"]),
