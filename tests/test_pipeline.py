@@ -4881,3 +4881,15 @@ def test_relatorio_em_lote_lento_mostra_espera_e_depois_o_pdf():
     finally:
         lote_pdf.gerar, app_mod.RELATORIO_ESPERA = orig_g, orig_e
         app_mod._relatorios.clear()
+
+
+def test_card_outras_proposicoes_com_votacao_nominal():
+    import sintese_pdf
+    def vt(tipo, aprov, simb):
+        return {"votacao": {"tipo_etapa": tipo, "aprovacao": aprov, "descricao_votacao": "x"}, "simbolica": simb}
+    lista = [{"votacoes": [vt("Substitutivo", True, False), vt("Redação final", True, True)]},   # aprovada nominal
+             {"votacoes": [vt("Urgência", True, False)]},                    # REQ 4599: urgência nominal
+             {"votacoes": [vt("Adiamento", False, False), vt("Substitutivo", True, True)]},   # texto simbólico
+             {"votacoes": [vt("Urgência", True, True)]}]                     # só simbólica
+    b = sintese_pdf.balanco(lista)
+    assert b["apr_nominal"] == 1 and b["outras_prop_nominal"] == 2
