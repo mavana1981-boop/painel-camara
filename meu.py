@@ -833,10 +833,10 @@ def notificacoes_agrupadas(cod, dias=0):
 
 # ---------------- proposições por situação (PDF das notificações) ----------------
 
-def proposicoes_situacao(cod, situacao="", coautoria=True):
+def proposicoes_situacao(cod, situacao="", coautoria=True, tipo=""):
     """Proposições em tramitação de que o parlamentar é autor (e coautor, se pedido), com a situação atual.
-    situacao vazia = todas."""
-    sql = """SELECT pr.id, pr.identificacao, pr.ementa, pr.situacao, pr.data_situacao, pr.regime, pr.orgao,
+    situacao vazia = todas; tipo = sigla (PL, REQ, PEC...), vazio = todos."""
+    sql = """SELECT pr.id, pr.identificacao, pr.sigla, pr.ementa, pr.situacao, pr.data_situacao, pr.regime, pr.orgao,
                     pr.url, a.principal, d.nome AS relator_nome, d.partido AS relator_partido, d.uf AS relator_uf
              FROM autorias a JOIN processos pr ON pr.id = a.processo_id
              LEFT JOIN deputados d ON d.codigo = pr.relator_id
@@ -847,6 +847,9 @@ def proposicoes_situacao(cod, situacao="", coautoria=True):
     if situacao:
         sql += " AND TRIM(COALESCE(pr.situacao, '')) = :s"
         p["s"] = situacao.strip()
+    if tipo:
+        sql += " AND UPPER(TRIM(COALESCE(pr.sigla, ''))) = :t"
+        p["t"] = tipo.strip().upper()
     with engine.connect() as c:
         rows = [dict(r) for r in c.execute(text(sql), p).mappings()]
     for r in rows:
@@ -865,6 +868,16 @@ def situacoes_do_parlamentar(cod):
         if k:
             cont[k] = cont.get(k, 0) + 1
     return sorted(cont.items(), key=lambda kv: (-kv[1], kv[0]))
+
+
+def tipos_do_parlamentar(cod):
+    """[(sigla, nome, nº de proposições em tramitação)], do tipo mais numeroso para o menos."""
+    cont = {}
+    for r in proposicoes_situacao(cod):
+        k = (r.get("sigla") or "").strip().upper()
+        if k:
+            cont[k] = cont.get(k, 0) + 1
+    return [(k, SIGLAS_TIPO.get(k, k), n) for k, n in sorted(cont.items(), key=lambda kv: (-kv[1], kv[0]))]
 
 
 # ---------------- radar → solicitações ----------------
@@ -1124,6 +1137,7 @@ def painel(cod):
         ctx["periodo_notif"] = request.args.get("periodo", type=int) if request.args.get("periodo", type=int) in (7, 30) else 0
         ctx["notif"] = notificacoes_agrupadas(cod, ctx["periodo_notif"])
         ctx["situacoes_prop"] = situacoes_do_parlamentar(cod)
+        ctx["tipos_prop"] = tipos_do_parlamentar(cod)
         ctx["padrao_notif"] = pref("notif_modo", "tipo")
     elif secao == "solicitacoes":
         ctx["filtro_status"] = request.args.get("status", "")
@@ -1532,15 +1546,16 @@ def situacao_pdf(cod):
         abort(404)
     situacao = (request.args.get("situacao") or "").strip()[:200]
     coaut = request.args.get("coautoria", "1") == "1"
-    props = proposicoes_situacao(cod, situacao, coaut)
-    rotulo = (situacao or "Todas as situações") + ("" if coaut else " · só autoria")
+    tipo = re.sub(r"[^A-Za-z]", "", request.args.get("tipo") or "")[:10].upper()
+    props = proposicoes_situacao(cod, situacao, coaut, tipo)
+    rotulo = " · ".join(x for x in (situacao or "Todas as situações", tipo or "", "" if coaut else "só autoria") if x)
     pdf = sp.gerar(s, props, rotulo, agora=agora_brt())
     nome = re.sub(r"[^a-z0-9]+", "-", unicodedata.normalize("NFKD", s.get("nome") or "").encode("ascii", "ignore")
                   .decode().lower()).strip("-") or str(cod)
     sit = re.sub(r"[^a-z0-9]+", "-", unicodedata.normalize("NFKD", situacao or "todas").encode("ascii", "ignore")
                  .decode().lower()).strip("-")[:40]
     resp = send_file(io.BytesIO(pdf), mimetype="application/pdf", as_attachment=False,
-                     download_name=f"proposicoes-{sit}-{nome}.pdf")
+                     download_name=f"proposicoes-{sit}{'-' + tipo.lower() if tipo else ''}-{nome}.pdf")
     resp.headers["Cache-Control"] = "no-store"
     return resp
 
