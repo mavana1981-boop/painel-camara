@@ -643,6 +643,24 @@ def grade_cards(cels, larg, est_num, est_rot, fundo, fio, fio_larg, por_linha=4)
     return t
 
 
+def por_dia(lista):
+    """[(dia, nº de proposições com votação nesse dia)], em ordem de data. Uma proposição votada em dois dias
+    conta nos dois."""
+    cont = {}
+    for d in lista:
+        for dia in {q.date() for q in (_quando(x["votacao"].get("data")) for x in d["votacoes"]) if q}:
+            cont[dia] = cont.get(dia, 0) + 1
+    return sorted(cont.items())
+
+
+def frase_por_dia(lista):
+    dias = por_dia(lista)
+    if len(dias) < 2:
+        return ""
+    return "Proposições votadas por dia: " + " · ".join(
+        f"{d:%d/%m} — {n}" for d, n in dias) + "."
+
+
 def _plural(n, um, varios):
     return f"{n} {um if n == 1 else varios}"
 
@@ -674,7 +692,10 @@ def gerar_varios(lista, agora=None, aviso=None, inicio=None, fim=None):
     num = ParagraphStyle("bn", fontName="Helvetica-Bold", fontSize=22, leading=26, textColor=AZUL)
     rot = ParagraphStyle("br", fontName="Helvetica", fontSize=8.5, leading=11, textColor=CINZA)
     t = grade_cards(cels, larg, num, rot, ZEBRA, None, 1.5)
-    el += [t, Spacer(1, 2.5 * mm),
+    el += [t, Spacer(1, 2.5 * mm)]
+    if frase_por_dia(lista):
+        el += [Paragraph(frase_por_dia(lista), st["fonte"]), Spacer(1, 1.5 * mm)]
+    el += [
            Paragraph(f"No período, {_plural(b['vot_nominais'], 'votação nominal', 'votações nominais')} e "
                      f"{_plural(b['vot_simbolicas'], 'votação simbólica', 'votações simbólicas')}. A matéria conta "
                      f"como aprovada pela votação do texto-base (ou, sem ela no período, da redação final).",

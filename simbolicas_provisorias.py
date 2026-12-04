@@ -404,6 +404,10 @@ def atualizar(inicio: date, fim: date, ler=None, baixar_ws=None, listar_reqs=Non
         for n, d in enumerate(decisoes_na_tramitacao(trams, inicio, fim, requerimento=True)):
             if _ja_oficial(d, oficiais.setdefault(pid, [])):
                 continue
+            # a Câmara publicou a votação no próprio REQ (REQ 4612/2026 em 03/12/2026): não vira provisória na matéria
+            if rid != pid and _ja_oficial(d, oficiais.setdefault(rid, [])):
+                decididos_por_req.setdefault(pid, []).append((d["data"].date(), d["aprovacao"]))
+                continue
             if d["placar"] and (d["data"].date(), *d["placar"]) in do_portal:
                 continue
             decididos_por_req.setdefault(pid, []).append((d["data"].date(), d["aprovacao"]))

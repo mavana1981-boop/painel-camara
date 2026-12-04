@@ -4932,3 +4932,206 @@ def test_dedup_provisorias_da_pec_e_urgencia_do_req_na_materia():
     assert [d["ident"] for d in out] == ["PEC 34/2024", "REQ 4612/2034"]
     assert [x["votacao"]["id"] for x in out[0]["votacoes"]] == ["2458742-130", "2458742-137"]
     assert out[1]["votacoes"][0]["votacao"]["tambem_em"] == ["PLP 321/2034"]
+
+
+# ---------------- semana real: 1 a 4/12/2026 (Dados Abertos da Câmara) ----------------
+# Os ids, horários e o jeito de gravar são os publicados pela Câmara (inclusive as cópias da urgência em cada
+# apensado e o mesmo requerimento gravado no REQ). O ano vai para 2036 para não cruzar com outros testes.
+# Gabarito: 32 proposições — 02/12: 23 (7 de mérito + 16 urgências), 03/12: 8, 04/12: 1.
+
+_SEMANA_PROC = {   # id -> (sigla, número, ano)
+    2405324: ("PL", 5621, 2023), 2642095: ("PL", 4909, 2026), 2628054: ("PL", 2632, 2026),
+    2336566: ("PL", 2726, 2022), 2341099: ("PLP", 150, 2022), 2643736: ("PL", 5072, 2026),
+    2636164: ("PL", 3402, 2026), 2633467: ("REQ", 3561, 2026), 2655695: ("PL", 5756, 2026),
+    2661567: ("REQ", 4607, 2026), 2661313: ("REQ", 4600, 2026), 2345748: ("PL", 71, 2023),
+    2377756: ("PL", 3889, 2023), 2335147: ("PL", 2509, 2022), 2661311: ("REQ", 4599, 2026),
+    2285209: ("PL", 2005, 2021), 2212206: ("PL", 4101, 2019), 2209855: ("PL", 3777, 2019),
+    2660246: ("REQ", 4558, 2026), 2660013: ("REQ", 4537, 2026), 2659669: ("REQ", 4531, 2026),
+    2659058: ("REQ", 4517, 2026), 2658903: ("REQ", 4513, 2026), 2640723: ("PL", 4048, 2026),
+    2655431: ("REQ", 4487, 2026), 2593009: ("PL", 2263, 2026), 2654481: ("REQ", 4475, 2026),
+    2652982: ("REQ", 4439, 2026), 2652980: ("REQ", 4438, 2026), 2652526: ("REQ", 4427, 2026),
+    2605328: ("PL", 808, 2026), 2602830: ("PL", 525, 2026), 2607841: ("REQ", 1366, 2026),
+    2593299: ("PL", 6200, 2025), 2599023: ("PL", 6646, 2025), 2197769: ("PL", 2240, 2019),
+    2461408: ("PL", 3847, 2024), 2552505: ("REQ", 3538, 2025),
+    2661809: ("REQ", 4612, 2026), 2660334: ("REQ", 4559, 2026), 2652979: ("REQ", 4437, 2026),
+    2448532: ("PL", 2826, 2024), 110593: ("PL", 724, 2003), 2562481: ("PL", 4675, 2025),
+    2629121: ("PL", 2653, 2026), 2462635: ("PL", 3965, 2024), 2458742: ("PEC", 34, 2024),
+    2661740: ("REQ", 4611, 2026), 2660024: ("PLP", 321, 2026),
+}
+
+_URG = "Aprovado, por unanimidade, o Requerimento de Urgência (Art. 155 do RICD)."
+_REJ = "Rejeitado o Requerimento."
+
+
+def _req_copia(n, autor, alvo):
+    return f"Aprovado o requerimento nº {n}, {autor}, que solicita urgência (art. 155) para o {alvo}."
+
+
+# (id, "dd hh:mm:ss", descrição, aprovação, placar (sim, não) se nominal)
+_SEMANA_VOT = [
+    # ---- 02/12
+    ("2552505-8", "02 18:04:25", _URG, 1, None),
+    *[(f"{p}-18", "02 18:04:26", _req_copia("3538/2025", "Do Sr. Rodrigo Gambale", "PL 5875/2013"), 1, None)
+      for p in (2593299, 2599023, 2197769, 2461408)],
+    ("2636164-37", "02 18:33:41", "Aprovado o Substitutivo ao Projeto de Lei nº 3.402, de 2026, adotado pelo relator "
+                                  "da Comissão de Ciência, Tecnologia e Inovação.", 1, (295, 114)),
+    ("2636164-40", "02 18:34:58", "Aprovada a Redação Final assinada pelo relator, Dep. André Figueiredo (PDT-CE).", 1, None),
+    ("2643736-22", "02 18:58:51", "Aprovado o Substitutivo ao Projeto de Lei nº 5.072, de 2026, adotado pela relatora "
+                                  "da Comissão de Viação e Transportes.", 1, None),
+    ("2643736-25", "02 18:59:49", "Aprovada a Redação Final assinada pela relatora, Dep. Lídice da Mata (PSB/BA).", 1, None),
+    ("2607841-7", "02 18:59:54", _URG, 1, None),
+    *[(f"{p}-17", "02 18:59:54", _req_copia("1366/2026", "Da Sra. Renilce Nicodemos", "PL 6052/2025"), 1, None)
+      for p in (2605328, 2602830)],
+    ("2652526-7", "02 19:00:36", _URG, 1, None),
+    ("2652980-7", "02 19:02:14", _URG, 1, None),
+    ("2652982-7", "02 19:02:54", "Aprovado o Requerimento de Urgência (Art. 155 do RICD).", 1, None),
+    ("2654481-8", "02 19:08:02", _URG, 1, None),
+    ("2593009-17", "02 19:08:02", _req_copia("4475/2026", "Do Sr. Fulano", "PL 2263/2026"), 1, None),
+    ("2655431-8", "02 19:10:34", _URG, 1, None),
+    ("2640723-15", "02 19:10:34", _req_copia("4487/2026", "Do Sr. Delegado Palumbo e outros", "PL 562/2026"), 1, None),
+    ("2658903-7", "02 19:12:10", _URG, 1, None),
+    ("2659058-7", "02 19:13:12", "Aprovado o Requerimento de Urgência (Art. 155 do RICD).", 1, None),
+    ("2659669-7", "02 19:24:44", "Aprovado o Requerimento de Urgência (Art. 155 do RICD). Sim: 268; Não: 119; "
+                                 "Total: 387.", 1, (268, 119)),
+    ("2660013-7", "02 19:27:49", _URG, 1, None),
+    ("2660246-7", "02 19:29:12", "Aprovado o Requerimento de Urgência (Art. 155 do RICD).", 1, None),
+    *[(f"{p}-18", "02 19:29:12", _req_copia("4558/2026", "Dos Srs. Lucas Redecker e Adolfo Viana", "PL 2231/2019"), 1, None)
+      for p in (2285209, 2212206, 2209855)],
+    ("2661311-7", "02 19:41:32", "Aprovado o Requerimento de Urgência (Art. 155 do RICD). Sim: 397; Não: 28; "
+                                 "Abstenção: 1; Total: 426.", 1, (397, 28)),
+    *[(f"{p}-22", "02 19:41:32", _req_copia("4599/2026", "Da Sra. Tabata Amaral", "PL 4309/2021"), 1, None)
+      for p in (2345748, 2377756, 2335147)],
+    ("2341099-75", "02 20:18:24", "Aprovado o Substitutivo ao Projeto de Lei Complementar nº 150, de 2022, adotado "
+                                  "pelo relator, ressalvado o destaque. Sim: 396; Não: 41; Total: 437.", 1, (396, 41)),
+    ("2341099-79", "02 20:33:53", "Mantido o texto. Sim: 289; Não: 128.", None, (289, 128)),
+    ("2341099-81", "02 20:34:31", "Aprovada a Redação Final assinada pelo relator, Dep. Rodrigo Rollemberg (PSB/DF).", 1, None),
+    ("2336566-74", "02 20:44:15", "Aprovada a Subemenda Substitutiva adotada pela relatora da Comissão de Saúde, "
+                                  "ressalvado o destaque.", 1, None),
+    ("2336566-77", "02 20:46:43", "Suprimido o texto.", None, None),
+    ("2336566-79", "02 20:47:10", "Aprovada a Redação Final assinada pela relatora, Dep. Jandira Feghali (PCdoB-RJ).", 1, None),
+    ("2661567-7", "02 21:05:02", _URG, 1, None),
+    ("2628054-44", "02 21:05:25", "Aprovado o Substitutivo ao Projeto de Lei nº 2.632, de 2026, adotado pela "
+                                  "relatora da Comissão de Defesa dos Direitos da Mulher.", 1, None),
+    ("2628054-47", "02 21:06:34", "Aprovada a Redação Final assinada pela relatora, Dep. Greyce Elias (PL-MG).", 1, None),
+    ("2661313-7", "02 21:07:04", "Aprovado o Requerimento de Urgência (Art. 155 do RICD).", 1, None),
+    ("2655695-11", "02 21:11:54", _req_copia("4607/2026", "Da Sra. Soraya Santos", "PL 5756/2026"), 1, None),
+    ("2633467-12", "02 21:22:25", "Aprovado o Requerimento de Urgência (Art. 155 do RICD).", 1, None),
+    ("2642095-29", "02 21:39:53", "Aprovado o Projeto de Lei nº 4.909, de 2026.", 1, None),
+    ("2642095-31", "02 21:40:46", "Aprovada a Emenda de Redação nº1.", 1, None),
+    ("2642095-33", "02 21:41:20", "Aprovada a Redação Final assinada pela relatora, Dep. Amanda Gentil (PP-MA).", 1, None),
+    ("2405324-63", "02 21:56:48", "Aprovado o Substitutivo ao Projeto de Lei nº 5.621, de 2023, adotado pela "
+                                  "relatora da Comissão de Constituição e Justiça e de Cidadania.", 1, None),
+    ("2405324-66", "02 21:57:26", "Aprovada a Redação Final assinada pela relatora, Dep. Denise Pessôa (PT/RS).", 1, None),
+    # ---- 03/12
+    ("2652979-7", "03 13:34:06", _URG, 1, None),
+    ("2660334-7", "03 13:36:34", _URG, 1, None),
+    ("2661809-7", "03 13:37:34", _URG, 1, None),
+    ("2448532-39", "03 13:40:23", "Aprovado o Substitutivo ao Projeto de Lei nº 2.826, de 2024, da Comissão de "
+                                  "Constituição e Justiça e de Cidadania.", 1, None),
+    ("110593-119", "03 13:56:37", "Aprovada a Subemenda Substitutiva ao Projeto de Lei nº 8.841, de 2017, adotada "
+                                  "pelo relator da Comissão de Constituição e Justiça e de Cidadania.", 1, None),
+    ("110593-121", "03 13:57:44", "Aprovada a Redação Final assinada pela relator, Dep. Tião Medeiros (PP-PR).", 1, None),
+    ("2562481-25", "03 13:58:20", _REJ, 0, None), ("2562481-27", "03 13:59:22", _REJ, 0, None),
+    ("2562481-42", "03 16:20:13", "Rejeitado o Requerimento. Sim: 166; Não: 277; Abstenção: 2; Total: 445.", 0, (166, 277)),
+    ("2562481-46", "03 16:59:51", "Aprovada a Subemenda Substitutiva ao Projeto de Lei nº 4.675, de 2025, adotada "
+                                  "pelo relator, ressalvados os destaques. Sim: 311; Não: 160", 1, (311, 160)),
+    *[(f"2562481-{n}", f"03 17:{m}", f"Rejeitada a Emenda de Plenário nº {e}.", 0, None)
+      for n, m, e in ((50, "01:29", 21), (52, "04:46", 26), (55, "07:14", 29), (60, "11:31", 12), (63, "15:37", 24))],
+    ("2562481-66", "03 17:18:40", "Mantido o texto.", None, None),
+    ("2562481-68", "03 17:20:20", "Aprovada a Redação Final assinada pelo relator, Dep. Aliel Machado (PV-PR).", 1, None),
+    ("2629121-19", "03 17:30:14", _REJ, 0, None), ("2629121-21", "03 17:31:42", _REJ, 0, None),
+    ("2629121-26", "03 17:39:26", _REJ, 0, None),
+    ("2629121-27", "03 17:45:04", "Aprovado o Projeto de Lei nº 2.653, de 2026.", 1, None),
+    *[(f"2462635-{n}", f"03 17:{m}", _REJ, 0, None) for n, m in ((57, "46:49"), (59, "47:15"), (62, "53:01"), (65, "53:36"))],
+    ("2462635-67", "03 17:57:54", "Aprovado o Substitutivo ao Projeto de Lei nº 3.965, de 2024, da Comissão de Educação.", 1, None),
+    ("2462635-70", "03 17:58:20", "Aprovada a Redação Final assinada pela relatora, Dep. Dandara (PT-MG).", 1, None),
+    # ---- 04/12
+    ("2458742-123", "04 11:21:37", _REJ, 0, None), ("2458742-125", "04 11:21:52", _REJ, 0, None),
+    ("2458742-128", "04 11:22:50", _REJ, 0, None),
+    ("2458742-130", "04 11:55:48", "Aprovado, em primeiro turno, o Substitutivo à Proposta de Emenda à Constituição nº "
+                                   "34, de 2024. Sim: 448; Não: 3; Total: 451.", 1, (448, 3)),
+    ("2661740-5", "04 11:56:33", "Aprovado o Requerimento nº 4.611/2026, dos Senhores Líderes, que solicita a quebra "
+                                 "de interstício para apreciação do segundo turno da PEC 34, de 2024.", 1, None),
+    ("2458742-136", "04 11:57:40", "Aprovado o Requerimento nº 4.611/2026, dos Senhores Líderes, que solicita a quebra "
+                                   "de interstício para apreciação do segundo turno da PEC 34, de 2024.", 1, None),
+    ("2458742-137", "04 12:43:43", "Aprovada, em segundo turno, a Proposta de Emenda à Constituição nº 34, de 2024. "
+                                   "Sim: 465; Não: 0; Total: 465.", 1, (465, 0)),
+    ("2458742-139", "04 12:44:18", "Aprovada a Redação Final assinada pela relatora, Dep. Amanda Gentil (PP-MA).", 1, None),
+]
+
+
+def test_semana_real_32_proposicoes_sem_repeticao():
+    """O Resumo de Plenário de 1 a 4/12 tem de dar o que a Câmara registrou: 32 proposições, 23 em 02/12, 8 em
+    03/12 e 1 em 04/12 — com as cópias da urgência nos apensados, o REQ repetido na matéria e os registros
+    provisórios (portal e tramitação) que ficaram ao lado dos oficiais."""
+    from datetime import date as _date, datetime as _dt
+    import collector
+    import lote_pdf
+    import metrics
+    import proposicao_pdf
+    import sintese_pdf
+    from db import processos, votacoes, votacoes_simbolicas, votos
+    A = 2036
+    lv, lvotos, lprops = [], [], []
+    for vid, quando, desc, aprov, placar in _SEMANA_VOT:
+        dia, hora = quando.split(" ")
+        lv.append({"id": vid, "dataHoraRegistro": f"{A}-12-{dia}T{hora}", "siglaOrgao": "PLEN", "descricao": desc,
+                   "aprovacao": "" if aprov is None else str(aprov),
+                   "votosSim": str(placar[0]) if placar else "0", "votosNao": str(placar[1]) if placar else "0"})
+        pid = int(vid.split("-")[0])
+        sg, n, a = _SEMANA_PROC[pid]
+        lprops.append({"idVotacao": vid, "proposicao_id": str(pid), "proposicao_siglaTipo": sg,
+                       "proposicao_numero": str(n), "proposicao_ano": str(a)})
+        if placar:
+            lvotos.append({"idVotacao": vid, "deputado_id": "1", "deputado_nome": "A", "voto": "Sim",
+                           "deputado_siglaPartido": "PL", "deputado_siglaUf": "DF"})
+    try:
+        with engine.begin() as c:
+            c.execute(processos.insert(), [{"id": pid, "sigla": sg, "numero": str(n), "ano": a,
+                                            "identificacao": f"{sg} {n}/{a}", "ementa": f"Ementa de {sg} {n}/{a}"}
+                                           for pid, (sg, n, a) in _SEMANA_PROC.items()
+                                           if not c.execute(text(f"SELECT 1 FROM processos WHERE id = {pid}")).first()])
+            collector.gravar_votacoes_ano(c, A, lv, lvotos, [], lprops, [], parcial=True)
+            # provisórias que ficaram ao lado das oficiais: placar do portal lido antes de fechar e urgência
+            # pela tramitação na matéria principal
+            c.execute(votacoes.insert(), [
+                {"id": "PT-9001-2", "ano": A, "data": _dt(A, 12, 4, 12, 0), "proposicao_id": 2458742,
+                 "sigla_materia": "PEC", "numero_materia": 34, "ano_materia": 2024, "qtd_sim": 409, "qtd_nao": 0,
+                 "descricao_votacao": "Aprovado: PROPOSTA DE EMENDA À CONSTITUIÇÃO - 2º TURNO (painel do Plenário)"},
+                {"id": "PT-9001-3", "ano": A, "data": _dt(A, 12, 4, 12, 1), "proposicao_id": 2458742,
+                 "sigla_materia": "PEC", "numero_materia": 34, "ano_materia": 2024, "qtd_sim": 395, "qtd_nao": 2,
+                 "descricao_votacao": "Aprovado: SUBSTITUTIVO OFERECIDO PELA COMISSÃO ESPECIAL - 1º TURNO "
+                                      "(painel do Plenário)"}])
+            c.execute(votos.insert(), [{"votacao_id": "PT-9001-2", "codigo_deputado": 1, "nome": "A", "voto": "SIM"},
+                                       {"votacao_id": "PT-9001-3", "codigo_deputado": 1, "nome": "A", "voto": "SIM"}])
+            c.execute(votacoes_simbolicas.insert(), [
+                {"id": f"TRAM-{pid}-3612031100", "ano": A, "data": _dt(A, 12, 3, 11, 0), "proposicao_id": pid,
+                 "sigla_materia": sg, "numero_materia": n, "ano_materia": a, "aprovacao": True,
+                 "descricao_votacao": f"{_URG[:-1]} ({req})"}
+                for pid, sg, n, a, req in ((2660024, "PLP", 321, 2026, "REQ 4612/2026"),)])
+        f = metrics.Filtros(_date(A, 12, 1), _date(A, 12, 4), opostas=False)
+        ds = []
+        for pid, vid in lote_pdf.materias(f):
+            d = proposicao_pdf.dados(pid, vid, inicio=f.inicio, fim=f.fim, buscar=False)
+            if d and d["votacoes"]:
+                ds.append(d)
+        ds = lote_pdf.sem_repeticoes(ds)
+        idents = sorted(d["ident"] for d in ds)
+        assert len(ds) == 32, idents
+        assert dict(sintese_pdf.por_dia(ds)) == {_date(A, 12, 2): 23, _date(A, 12, 3): 8, _date(A, 12, 4): 1}
+        # cada votação oficial aparece uma vez só
+        ids = [x["votacao"]["id"] for d in ds for x in d["votacoes"]]
+        assert len(ids) == len(set(ids))
+        assert not [i for i in ids if i.startswith(("PT-", "TRAM-"))]          # provisórias com oficial saíram
+        pec = next(d for d in ds if d["ident"].startswith("PEC 34"))
+        nominais = sorted((x["contagem"]["SIM"], x["contagem"]["NÃO"]) for x in pec["votacoes"] if not x.get("simbolica"))
+        assert len(nominais) == 2
+        assert "PLP 321/2026" not in idents and "REQ 4611/2026" not in idents and "REQ 3538/2025" not in idents
+        b = sintese_pdf.balanco(ds)
+        assert b["apr_nominal"] == 4               # PEC 34, PL 4675, PLP 150, PL 3402
+        assert b["nominais_acessorias"] == 4       # REQ 4599, REQ 4531, adiamento do PL 4675, destaque do PLP 150
+    finally:
+        with engine.begin() as c:
+            c.execute(text(f"DELETE FROM votos WHERE votacao_id IN (SELECT id FROM votacoes WHERE ano = {A})"))
+            c.execute(text(f"DELETE FROM votacoes WHERE ano = {A}"))
+            c.execute(text(f"DELETE FROM votacoes_simbolicas WHERE ano = {A}"))
