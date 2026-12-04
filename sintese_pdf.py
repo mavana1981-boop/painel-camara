@@ -547,12 +547,27 @@ def sumario_linhas(lista):
     """Uma linha por matéria do lote, na ordem do arquivo: proposição, ementa curta, datas e resultado."""
     out = []
     for i, d in enumerate(lista):
-        em = " ".join((d.get("ementa") or "").split())
-        if len(em) > 120:
-            em = em[:118].rsplit(" ", 1)[0] + "…"
+        em = " ".join((d.get("ementa") or "").split())     # ementa inteira, sem cortar
+        res = _resultado_sumario(d["votacoes"])
         out.append({"ident": d["ident"], "chave": f"m{i}", "ementa": em, "datas": _datas_sumario(d["votacoes"]),
-                    "resultado": _resultado_sumario(d["votacoes"]), "n": len(d["votacoes"])})
+                    "resultado": res, "tipo": _tipo_resultado(res), "n": len(d["votacoes"])})
     return out
+
+
+def _tipo_resultado(res):
+    """Classe do resultado para a cor no sumário."""
+    if res == "Aprovada (nominal)":
+        return "nominal"
+    if res == "Aprovada (simbólica)":
+        return "simbolica"
+    if res == "Urgência aprovada":
+        return "urgencia"
+    return None
+
+
+# cores do resultado no sumário: urgência aprovada em vermelho; aprovada simbólica em verde; aprovada
+# nominal em verde-escuro, em negrito e com a célula destacada
+_COR_RESULTADO = {"urgencia": ("#c0262d", None), "simbolica": ("#1f8a4c", None), "nominal": ("#0b4f2a", "#cdebd6")}
 
 
 def tabela_sumario(lista, larg, cor_cab, cor_link, zebra):
@@ -561,18 +576,25 @@ def tabela_sumario(lista, larg, cor_cab, cor_link, zebra):
     pq = ParagraphStyle("sp", fontName="Helvetica", fontSize=7, leading=8.6, textColor=CINZA)
     cab = ParagraphStyle("sh", fontName="Helvetica-Bold", fontSize=8, leading=10, textColor=colors.white)
     linhas = [[Paragraph(x, cab) for x in ("#", "Proposição", "Data(s)", "Resultado")]]
+    fundos = []
     for n, r in enumerate(sumario_linhas(lista), 1):
         ident = f'<a href="#{r["chave"]}" color="{cor_link}"><b>{_p(r["ident"])}</b></a>'
+        cor, fundo = _COR_RESULTADO.get(r["tipo"], (None, None))
+        txt = _p(r["resultado"])
+        if cor:
+            txt = f'<font color="{cor}"><b>{txt}</b></font>'
+        if fundo:
+            fundos.append(("BACKGROUND", (3, n), (3, n), colors.HexColor(fundo)))
         linhas.append([Paragraph(str(n), pq),
                        [Paragraph(ident, cel)] + ([Paragraph(_p(r["ementa"]), pq)] if r["ementa"] else []),
-                       Paragraph(_p(r["datas"]), cel), Paragraph(_p(r["resultado"]), cel)])
+                       Paragraph(_p(r["datas"]), cel), Paragraph(txt, cel)])
     w = [8 * mm, 0, 26 * mm, 38 * mm]
     w[1] = larg - sum(w)
     t = Table(linhas, colWidths=w, repeatRows=1)
     t.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, 0), cor_cab), ("VALIGN", (0, 0), (-1, -1), "TOP"),
                            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, zebra]),
                            ("TOPPADDING", (0, 0), (-1, -1), 2.5), ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
-                           ("LEFTPADDING", (0, 0), (-1, -1), 4), ("RIGHTPADDING", (0, 0), (-1, -1), 4)]))
+                           ("LEFTPADDING", (0, 0), (-1, -1), 4), ("RIGHTPADDING", (0, 0), (-1, -1), 4)] + fundos))
     return t
 
 
