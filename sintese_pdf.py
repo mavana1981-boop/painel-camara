@@ -496,10 +496,22 @@ def _decisiva(vots):
     return next((x for x in vots if x["votacao"].get("tipo_etapa") == "Redação final"), None)
 
 
+_ETAPAS_DA_PROPOSICAO = {"Texto principal", "Substitutivo", "1º turno", "2º turno", "Parecer", "Redação final"}
+
+
+def _sobre_a_proposicao(x):
+    """Votação da proposição em si (texto, substitutivo, turnos, redação final), e não de requerimento,
+    destaque ou emenda."""
+    t = x["votacao"].get("tipo_etapa")
+    if t in ("Subemenda", "Emenda aglutinativa"):
+        return "substitutiv" in _plano(x["votacao"].get("descricao_votacao"))
+    return t in _ETAPAS_DA_PROPOSICAO
+
+
 def balanco(lista):
     """Números do período para o topo do relatório."""
     b = {"materias": len(lista), "apr_nominal": 0, "apr_simbolica": 0, "rejeitadas": 0, "urgencias": 0, "outras": 0,
-         "vot_nominais": 0, "vot_simbolicas": 0, "outras_nominais": 0, "outras_prop_nominal": 0}
+         "vot_nominais": 0, "vot_simbolicas": 0, "outras_nominais": 0, "nominais_acessorias": 0}
     for d in lista:
         vs = d["votacoes"]
         b["vot_simbolicas"] += sum(1 for x in vs if x.get("simbolica"))
@@ -509,10 +521,8 @@ def balanco(lista):
         # emendas, turnos seguintes...
         dec = x if x is not None and x["votacao"].get("aprovacao") and not x.get("simbolica") else None
         b["outras_nominais"] += sum(1 for y in vs if not y.get("simbolica") and y is not dec)
-        # proposição com alguma votação nominal que não entrou em "aprovadas em votação nominal"
-        # (requerimento de urgência nominal, texto rejeitado, só destaques/adiamento nominais...)
-        if dec is None and any(not y.get("simbolica") for y in vs):
-            b["outras_prop_nominal"] += 1
+        # votações nominais que não são sobre a proposição em si: requerimentos, destaques, emendas...
+        b["nominais_acessorias"] += sum(1 for y in vs if not y.get("simbolica") and not _sobre_a_proposicao(y))
         aprov = x["votacao"].get("aprovacao") if x else None
         if x is None or aprov is None:
             if any(y["votacao"].get("tipo_etapa") == "Urgência" and y["votacao"].get("aprovacao") for y in vs):
@@ -659,10 +669,8 @@ def gerar_varios(lista, agora=None, aviso=None, inicio=None, fim=None):
         cels.append((b["rejeitadas"], "rejeitadas"))
     if b["urgencias"]:
         cels.append((b["urgencias"], "com urgência aprovada"))
-    if b["outras"]:
-        cels.append((b["outras"], "só com outras votações (requerimentos, emendas...)"))
-    if b["outras_prop_nominal"]:
-        cels.append((b["outras_prop_nominal"], "outras proposições com votação nominal"))
+    if b["nominais_acessorias"]:
+        cels.append((b["nominais_acessorias"], "outras votações nominais (requerimentos, destaques, emendas...)"))
     num = ParagraphStyle("bn", fontName="Helvetica-Bold", fontSize=22, leading=26, textColor=AZUL)
     rot = ParagraphStyle("br", fontName="Helvetica", fontSize=8.5, leading=11, textColor=CINZA)
     t = grade_cards(cels, larg, num, rot, ZEBRA, None, 1.5)
