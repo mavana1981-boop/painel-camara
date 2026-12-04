@@ -158,14 +158,35 @@ def _oficiais(conn, inicio, fim):
     b = datetime.combine(fim + timedelta(days=2), datetime.min.time())
     out = {}
     for t in (votacoes, votacoes_simbolicas):
-        q = select(t.c.proposicao_id, t.c.descricao_votacao, t.c.data).where(t.c.data >= a, t.c.data < b,
-                                                                     t.c.proposicao_id.is_not(None))
+        q = select(t.c.proposicao_id, t.c.descricao_votacao, t.c.data, t.c.id).where(
+            t.c.data >= a, t.c.data < b, t.c.proposicao_id.is_not(None))
         q = q.where(~t.c.id.startswith(PREFIXO if t is votacoes_simbolicas else PREFIXO_WS))
         if t is votacoes:
             q = q.where(~t.c.id.startswith("PT-"))   # nominais do portal: comparadas pelo placar
-        for pid, desc, dt in conn.execute(q):
-            out.setdefault(pid, []).append((_plano(desc), dt))
+        for pid, desc, dt, vid in conn.execute(q):
+            out.setdefault(pid, []).append((_plano(desc), dt, vid, t is votacoes_simbolicas))
+    for lst in out.values():   # em ordem cronológica: a k-ésima decisão da tramitação casa com a k-ésima oficial
+        lst.sort(key=lambda x: (x[1] is None, x[1] or datetime.min))
     return out
+
+
+_PEDIDO = re.compile(r"^requerimento\s+(?:d[oa]s?\s+)?(?:(?:dep|deputad[oa])\.?\s+)?(.+?),?\s+que\s+(?:solicita|requer)\s+"
+                     r"(.+)$", re.I)
+
+
+def objeto_do_pedido(texto):
+    """'Rejeitado o Requerimento — Requerimento do Dep. Sóstenes Cavalcante, que solicita o adiamento da
+    discussão por uma sessão' -> 'Requerimento de adiamento da discussão por uma sessão — autoria: Dep.
+    Sóstenes Cavalcante' (objeto da votação, no formato de objeto_votacao.descrever). None se não houver pedido."""
+    if " — " not in (texto or ""):
+        return None
+    ctx = texto.split(" — ", 1)[1].strip().rstrip(".")
+    m = _PEDIDO.match(ctx)
+    if not m:
+        return ctx[:300] or None
+    autor, pedido = m.group(1).strip(), m.group(2).strip().rstrip(".")
+    pedido = re.sub(r"^(?:a|o|as|os)\s+", "", pedido, flags=re.I)
+    return f"Requerimento de {pedido} — autoria: Dep. {autor}"[:300]
 
 
 def _chave(txt):
@@ -182,12 +203,13 @@ def _ja_oficial(d, oficiais):
     Cada oficial cobre uma decisão só (é retirada da lista): três "Rejeitado o Requerimento" no dia e uma
     oficial publicada → as outras duas continuam provisórias."""
     p = _chave(d["texto"])[:22]
-    for k, (o, _) in enumerate(oficiais):
+    for k, of in enumerate(oficiais):
+        o = of[0]
         if o and (_chave(o).startswith(p) or p.startswith(_chave(o)[:22])):
             if isinstance(oficiais, list):
                 oficiais.pop(k)
-            return True
-    return False
+            return of     # (texto, data, id, simbólica?) da oficial que cobre a decisão
+    return None
 
 
 def _listar_requerimentos(inicio, fim):
@@ -362,6 +384,7 @@ def atualizar(inicio: date, fim: date, ler=None, baixar_ws=None, listar_reqs=Non
     reqs = reqs or []
     falhou = set()   # matérias cuja tramitação não veio: as provisórias delas ficam como estavam
     novas = {}
+    objetos = {}     # id da simbólica oficial -> o requerimento que de fato foi votado (da tramitação)
     decididos_por_req = {}   # pid -> [(dia, aprovação)] já vindos da tramitação do REQ numerado
     # matéria principal de requerimento votado no período: o mérito pode ter sido votado no mesmo dia, fora da pauta
     vistos = {pid for pid, _, _ in itens}
@@ -409,7 +432,13 @@ def atualizar(inicio: date, fim: date, ler=None, baixar_ws=None, listar_reqs=Non
                 if chave in ja:   # o mesmo requerimento já entrou pela tramitação do REQ
                     ja.remove(chave)
                     continue
-            if _ja_oficial(d, oficiais.setdefault(pid, [])):
+            of = _ja_oficial(d, oficiais.setdefault(pid, []))
+            if of:
+                # a oficial "Rejeitado o Requerimento." vem ligada ao REQ de urgência; a tramitação diz qual
+                # requerimento foi (adiamento, retirada de pauta, votação nominal...): PL 2653/2026, 03/12/2026
+                obj = objeto_do_pedido(d["texto"]) if d.get("sobre_requerimento") and len(of) > 3 and of[3] else None
+                if obj:
+                    objetos[of[2]] = obj
                 continue
             if d["placar"] and (d["data"].date(), *d["placar"]) in do_portal:
                 continue
@@ -458,6 +487,11 @@ def atualizar(inicio: date, fim: date, ler=None, baixar_ws=None, listar_reqs=Non
             ids = list(novas)   # uma provisória fora da janela com o mesmo id (não deveria acontecer)
             c.execute(delete(votacoes_simbolicas).where(votacoes_simbolicas.c.id.in_(ids)))
             c.execute(votacoes_simbolicas.insert(), list(novas.values()))
+        if objetos:
+            from db import votacoes_objeto
+            c.execute(delete(votacoes_objeto).where(votacoes_objeto.c.votacao_id.in_(list(objetos))))
+            c.execute(votacoes_objeto.insert(), [{"votacao_id": k, "objeto": v, "buscado_em": datetime.now()}
+                                                 for k, v in objetos.items()])
         ws_antes = _apagar_ws(c, a, b)
         if nominais_ws:
             import collector

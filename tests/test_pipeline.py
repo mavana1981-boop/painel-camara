@@ -4769,3 +4769,48 @@ def test_sumario_ementa_inteira_e_cor_do_resultado():
     ls = sintese_pdf.sumario_linhas(lista)
     assert ls[0]["ementa"] == " ".join(longa.split()) and "…" not in ls[0]["ementa"]      # não corta
     assert [r["tipo"] for r in ls] == ["nominal", "simbolica", "urgencia"]
+
+
+def test_requerimentos_da_materia_ganham_o_objeto_da_tramitacao():
+    """PL 2653/2026, 03/12/2026: a Câmara publicou três "Rejeitado o Requerimento." ligados ao REQ de urgência, e
+    o relatório dizia "Urgência rejeitada" três vezes. A tramitação mostra que foram votação nominal do adiamento,
+    adiamento da discussão e adiamento da votação."""
+    from datetime import date as _date, datetime as _dt
+    import simbolicas_provisorias as sp
+    import proposicao_pdf
+    from db import votacoes_simbolicas
+    pid, dia = 2629121, _date(2034, 12, 3)
+    eta = "REQ 3404/2034 — Requer a urgência do PL 2653/2034"
+    ofs = [(f"{pid}-{i}", _dt(2034, 12, 3, 17, m), txt, ap) for i, m, txt, ap in (
+        (1, 30, "Rejeitado o Requerimento.", False), (2, 31, "Rejeitado o Requerimento.", False),
+        (3, 39, "Rejeitado o Requerimento.", False), (4, 45, "Aprovado o Projeto de Lei nº 2.653, de 2034.", True))]
+    with engine.begin() as c:
+        c.execute(votacoes_simbolicas.insert(), [
+            {"id": i, "ano": 2034, "data": q, "proposicao_id": pid, "sigla_materia": "PL", "numero_materia": 2653,
+             "ano_materia": 2034, "descricao_votacao": t, "aprovacao": a, "etapa": eta} for i, q, t, a in ofs])
+    h = "2034-12-03T11:00"
+    trams = [{"dataHora": h, "siglaOrgao": "PLEN", "sequencia": n, "despacho": d} for n, d in enumerate((
+        "Votação do Requerimento do Dep. Sóstenes Cavalcante, que solicita votação nominal para o Requerimento de "
+        "adiamento da discussão.", "Rejeitado o Requerimento.",
+        "Votação do Requerimento do Dep. Sóstenes Cavalcante, que solicita o adiamento da discussão por uma sessão.",
+        "Rejeitado o Requerimento.",
+        "Votação do Requerimento do Dep. Sóstenes Cavalcante, que solicita o adiamento da votação por uma sessão.",
+        "Rejeitado o Requerimento.", "Aprovado o Projeto de Lei nº 2.653, de 2034."), 1)]
+    orig = sp._itens_pauta
+    sp._itens_pauta = lambda c, i, f: [(pid, "PL 2653/2034", "Prêmio às jogadoras")]
+    try:
+        sp.atualizar(dia, dia, ler=lambda p, i, f: trams if p == pid else [], baixar_ws=None, listar_reqs=None,
+                     buscar=lambda *a: [])
+        assert not _q("SELECT id FROM votacoes_simbolicas WHERE id LIKE 'TRAM-%'")     # tudo já é oficial
+        d = proposicao_pdf.dados(pid, f"{pid}-4", buscar=False)
+        rot = [(x["votacao"]["tipo_etapa"], x["votacao"].get("rotulo")) for x in d["votacoes"]]
+        assert rot[0] == ("Adiamento", "Requerimento de votação nominal para o Requerimento de adiamento da discussão")
+        assert rot[1] == ("Adiamento", "Requerimento de adiamento da discussão por uma sessão")
+        assert rot[2] == ("Adiamento", "Requerimento de adiamento da votação por uma sessão")
+        assert rot[3][0] == "Texto principal"
+        assert d["votacoes"][0]["votacao"]["complemento"] == "Autoria: Dep. Sóstenes Cavalcante"
+    finally:
+        sp._itens_pauta = orig
+        with engine.begin() as c:
+            c.execute(text(f"DELETE FROM votacoes_simbolicas WHERE proposicao_id = {pid}"))
+            c.execute(text(f"DELETE FROM votacoes_objeto WHERE votacao_id LIKE '{pid}-%'"))

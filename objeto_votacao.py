@@ -252,6 +252,11 @@ def descrever(v):
             d["rotulo"] = ("DVS" if obj.upper().startswith("DVS") else "Destaque") + (f" nº {n}" if n else "")
             d["complemento"] = alvo
             return d
+        if " — autoria: " in obj:   # requerimento votado na matéria, achado na tramitação (sem nº)
+            rot, _, autor = obj.partition(" — autoria: ")
+            d["rotulo"] = rot.strip()
+            d["complemento"] = f"Autoria: {autor.strip()}"
+            return d
         texto = capitaliza(obj)
         if tipo == "Requerimento" and not _plano(texto).startswith("requerimento"):
             texto = "Requerimento de " + texto[:1].lower() + texto[1:]

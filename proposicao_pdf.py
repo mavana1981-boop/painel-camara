@@ -148,6 +148,12 @@ def dados(pid=None, vid=None, inicio=None, fim=None, buscar=True):
         ementa = v.get("descricao_materia")
     import objeto_votacao      # nº e autoria dos destaques, qual requerimento foi votado
     objeto_votacao.completar(ident, vots, buscar=buscar)
+    for x in vots:      # simbólica "Rejeitado o Requerimento." ligada ao REQ de urgência: vale o objeto achado
+        v = x["votacao"]
+        if x.get("simbolica") and v.get("objeto") and " — autoria: " in v["objeto"]:
+            t = metrics.tipo_etapa({"descricao_votacao": v["objeto"].split(" — ")[0]})
+            if t not in ("Votação", "Texto principal"):
+                v["tipo_etapa"] = t
     return {"pid": pid, "proc": proc, "ident": ident or "Proposição", "ementa": ementa,
             "autores": autores, "votacoes": vots, "historico": historico}
 
