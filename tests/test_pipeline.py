@@ -4690,3 +4690,32 @@ def test_recarga_do_ano_nao_apaga_provisorias_do_dia_mais_recente():
             for t in ("votacoes", "votacoes_simbolicas"):
                 c.execute(text(f"DELETE FROM {t} WHERE ano = {ano}"))
             c.execute(text("DELETE FROM votos WHERE votacao_id IN ('PT-900-1', '777-1')"))
+
+
+def test_provisorias_nao_somem_quando_a_api_falha():
+    """O Resumo de Plenário mudava de tamanho a cada geração: na atualização ao vivo, a tramitação que a API da
+    Câmara não devolvia (erro, tempo esgotado) apagava as provisórias da matéria. Agora elas ficam."""
+    from datetime import date as _date, datetime as _dt
+    import simbolicas_provisorias as sp
+    import lote_pdf
+    from db import plenario_pautas, votacoes_simbolicas
+    dia = _date(2032, 12, 2)
+    with engine.begin() as c:
+        c.execute(votacoes_simbolicas.insert().values(
+            id="TRAM-555001-3212021000", ano=2032, data=_dt(2032, 12, 2, 10, 0), proposicao_id=555001,
+            sigla_materia="PL", numero_materia=1, ano_materia=2032, descricao_votacao="Aprovado o Projeto",
+            aprovacao=True, etapa=sp.ETAPA))
+    def ler(pid, ini, fim):
+        raise TimeoutError("API da Câmara fora do ar")
+    try:
+        orig = sp._itens_pauta
+        sp._itens_pauta = lambda c, i, f: [(555001, "PL 1/2032", "Teste")]
+        sp.atualizar(dia, dia, ler=ler, baixar_ws=None, listar_reqs=None, buscar=lambda *a: [])
+        assert _q("SELECT id FROM votacoes_simbolicas WHERE id = 'TRAM-555001-3212021000'")   # continua lá
+    finally:
+        sp._itens_pauta = orig
+        with engine.begin() as c:
+            c.execute(text("DELETE FROM votacoes_simbolicas WHERE id LIKE 'TRAM-555001%'"))
+    ds = [{"ident": "PL 1", "votacoes": [{"votacao": {"id": "TRAM-1"}}, {"votacao": {"id": "2458742-9"}}]},
+          {"ident": "PL 2", "votacoes": [{"votacao": {"id": "PT-9-1"}}]}]
+    assert lote_pdf.provisorias(ds) == 2

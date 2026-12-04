@@ -166,6 +166,12 @@ def sem_repeticoes(ds):
     return [d for d in ds if d["votacoes"]]
 
 
+def provisorias(ds):
+    """Quantas votações do lote ainda são provisórias (portal "PT-", SitCamaraWS "WS-", tramitação "TRAM-")."""
+    return sum(1 for d in ds for x in d["votacoes"]
+               if str(x["votacao"].get("id") or "").startswith(("PT-", "WS-", "TRAM-")))
+
+
 def _quando_dia(x):
     q = proposicao_pdf._quando(x["votacao"].get("data"))
     return q.date() if q else None
@@ -185,10 +191,18 @@ def gerar(f, busca="", modo="completo"):
     ds = sem_repeticoes(ds)
     if not ds:
         return None, len(lista), 0
-    aviso = (f"Este arquivo traz as {lidas} matérias com votação mais recente, de {len(lista)} encontradas nos "
-             f"filtros (o período é grande demais para um arquivo só). Para imprimir as demais, diminua o "
-             f"período ou escolha um tipo de matéria."
-             if lidas < len(lista) else None)
+    avisos = []
+    if lidas < len(lista):
+        avisos.append(f"Este arquivo traz as {lidas} matérias com votação mais recente, de {len(lista)} encontradas "
+                      f"nos filtros (o período é grande demais para um arquivo só). Para imprimir as demais, diminua "
+                      f"o período ou escolha um tipo de matéria.")
+    prov = provisorias(ds)
+    if prov:
+        total = sum(len(d["votacoes"]) for d in ds)
+        avisos.append(f"Atenção: {prov} das {total} votações deste arquivo ainda são registros provisórios (painel do "
+                      f"Plenário ou tramitação), porque a Câmara ainda não as publicou nos Dados Abertos. Até lá, "
+                      f"placares e o número de matérias podem mudar de uma geração para outra.")
+    aviso = " ".join(avisos) or None
     # uma matéria abaixo da outra (sem página própria para cada uma)
     if modo == "sintetico":
         return sintese_pdf.gerar_varios(ds, aviso=aviso, inicio=f.inicio, fim=f.fim), len(lista), len(ds)

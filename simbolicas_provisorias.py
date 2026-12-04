@@ -27,7 +27,7 @@ import os
 import re
 from datetime import date, datetime, timedelta
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, or_, select
 
 import xml.etree.ElementTree as ET
 
@@ -45,9 +45,9 @@ WS_ATIVO = os.environ.get("VOTOS_SITCAMARAWS", "1") != "0"
 ETAPA_NOMINAL = ("Votação nominal — placar pela tramitação: Sim {sim} × Não {nao}. Registro provisório: votos por "
                  "deputado e orientações saem quando a Câmara publicar a votação nos Dados Abertos")
 _ETAPA_PLACAR = re.compile(r"Sim (\d+) × Não (\d+)")
-MAX_ITENS = int(os.environ.get("SIMBOLICAS_TRAMITACAO_MAX", "80"))
+MAX_ITENS = int(os.environ.get("SIMBOLICAS_TRAMITACAO_MAX", "200"))
 REQ_ATIVO = os.environ.get("SIMBOLICAS_REQUERIMENTOS", "1") != "0"
-MAX_REQ = int(os.environ.get("SIMBOLICAS_REQUERIMENTOS_MAX", "40"))
+MAX_REQ = int(os.environ.get("SIMBOLICAS_REQUERIMENTOS_MAX", "150"))
 # requerimentos votados no Plenário (os de comissão — audiência, moção, informação — ficam de fora)
 _REQ_PLENARIO = re.compile(r"urgenc|ordem do dia|retirada d[ae] pauta|retirad[ao] de pauta|adiamento|preferencia|"
                            r"encerramento d[ae] discuss|votacao (?:nominal|em globo|por )|destaque|quebra de intersticio")
@@ -244,7 +244,7 @@ def _requerimentos(conn, inicio, fim, pauta, listar, buscar):
         reqs = listar(inicio, fim) or []
     except Exception as e:
         log.warning("requerimentos de %s a %s: %s", inicio, fim, e)
-        return []
+        return None      # falhou: as provisórias vindas de requerimentos ficam como estavam
     out = []
     for r in reqs:
         ementa = r.get("ementa") or ""
@@ -358,6 +358,9 @@ def atualizar(inicio: date, fim: date, ler=None, baixar_ws=None, listar_reqs=Non
         except Exception:
             do_portal = set()
         reqs = _requerimentos(c, inicio, fim, itens, listar_reqs, buscar) if listar_reqs else []
+    reqs_falhou = reqs is None
+    reqs = reqs or []
+    falhou = set()   # matérias cuja tramitação não veio: as provisórias delas ficam como estavam
     novas = {}
     decididos_por_req = {}   # pid -> [(dia, aprovação)] já vindos da tramitação do REQ numerado
     # matéria principal de requerimento votado no período: o mérito pode ter sido votado no mesmo dia, fora da pauta
@@ -371,6 +374,7 @@ def atualizar(inicio: date, fim: date, ler=None, baixar_ws=None, listar_reqs=Non
             trams = ler(rid, inicio.isoformat(), fim.isoformat())
         except Exception as e:
             log.warning("tramitação de %s (%s): %s", req, rid, e)
+            falhou.add((mat or (rid,))[0])
             continue
         pid, projeto, ementa = mat or (rid, req, rementa)
         m = _PROJ.match(projeto or "")
@@ -395,6 +399,7 @@ def atualizar(inicio: date, fim: date, ler=None, baixar_ws=None, listar_reqs=Non
             trams = ler(pid, inicio.isoformat(), fim.isoformat())
         except Exception as e:
             log.warning("tramitação de %s (%s): %s", projeto, pid, e)
+            falhou.add(pid)
             continue
         m = _PROJ.match(projeto or "")
         for n, d in enumerate(decisoes_na_tramitacao(trams, inicio, fim, requerimentos_da_materia=True)):
@@ -433,11 +438,23 @@ def atualizar(inicio: date, fim: date, ler=None, baixar_ws=None, listar_reqs=Non
     with engine.begin() as c:
         filtro = (votacoes_simbolicas.c.id.startswith(PREFIXO), votacoes_simbolicas.c.data >= a,
                   votacoes_simbolicas.c.data < b)
+        # uma leitura que falhou na API da Câmara não pode apagar o que já se sabia (o relatório mudava de
+        # tamanho a cada geração conforme a API respondia ou não)
+        if falhou:
+            filtro += (or_(votacoes_simbolicas.c.proposicao_id.is_(None),
+                           votacoes_simbolicas.c.proposicao_id.notin_(sorted(falhou))),)
+        if reqs_falhou:
+            filtro += (~votacoes_simbolicas.c.id.contains("-R"),)
         antes = {r[0]: (r[1], r[2]) for r in c.execute(
             select(votacoes_simbolicas.c.id, votacoes_simbolicas.c.descricao_votacao,
                    votacoes_simbolicas.c.aprovacao).where(*filtro))}
         c.execute(delete(votacoes_simbolicas).where(*filtro))
         if novas:
+            if falhou or reqs_falhou:   # o que ficou guardado não entra de novo em dobro
+                guardadas = {r[0] for r in c.execute(select(votacoes_simbolicas.c.id).where(
+                    votacoes_simbolicas.c.id.startswith(PREFIXO), votacoes_simbolicas.c.data >= a,
+                    votacoes_simbolicas.c.data < b))}
+                novas = {k: v for k, v in novas.items() if k not in guardadas}
             ids = list(novas)   # uma provisória fora da janela com o mesmo id (não deveria acontecer)
             c.execute(delete(votacoes_simbolicas).where(votacoes_simbolicas.c.id.in_(ids)))
             c.execute(votacoes_simbolicas.insert(), list(novas.values()))
