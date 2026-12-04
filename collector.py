@@ -509,6 +509,12 @@ def gravar_votacoes_ano(conn, ano: int, linhas_votacoes, linhas_votos, linhas_or
     vts = {k: v for k, v in vts.items() if k in ids_com_voto}
     oris = {k: d for k, d in oris.items() if k in vts}
     corte = None if parcial else _corte_oficial(vts.values(), simb.values())
+    # nominal publicada sem os votos (fica entre as simbólicas por enquanto): as provisórias desse dia, que
+    # têm o placar e o voto a voto, ficam até a oficial chegar completa
+    pend = [v["data"] for v in simb.values() if v.get("data") and ((v.get("qtd_sim") or 0) + (v.get("qtd_nao") or 0))]
+    if corte is not None and pend:
+        d = min(pend)
+        corte = min(corte, datetime(d.year, d.month, d.day))
     _gravar_simbolicas(conn, ano, simb, parcial=parcial, corte=corte)
     if parcial:   # uma votação que antes veio sem votos (simbólica) e agora tem votos, ou o contrário
         ids_nom = list(vts)
@@ -703,7 +709,7 @@ def _dia_da_votacao(v):
     return d.date() if d else None
 
 
-def votacoes_pela_api(ano, desde, ja=(), hoje=None):
+def votacoes_pela_api(ano, desde, ja=(), hoje=None, forcar=()):
     """Votações nominais do Plenário de `desde` até hoje, lidas da API e devolvidas no mesmo formato
     das linhas dos arquivos anuais (para passar por gravar_votacoes_ano). Falha da API propaga."""
     hoje = hoje or hoje_brasilia()
@@ -712,8 +718,12 @@ def votacoes_pela_api(ano, desde, ja=(), hoje=None):
     lista, d = [], ini
     while d <= fim:   # janelas de 30 dias (a API limita o intervalo de datas)
         f = min(fim, d + timedelta(days=29))
-        lista += paginado(f"/votacoes?dataInicio={d}&dataFim={f}&itens=200&ordem=ASC&ordenarPor=dataHoraRegistro")
+        # dataFim um dia depois: com dataInicio = dataFim a API devolve lista vazia (visto em 04/12/2026);
+        # o que passar de `fim` sai no filtro abaixo
+        lista += paginado(f"/votacoes?dataInicio={d}&dataFim={f + timedelta(days=1)}&itens=200&ordem=ASC"
+                          f"&ordenarPor=dataHoraRegistro")
         d = f + timedelta(days=1)
+    lista = [v for v in lista if not (_dia_da_votacao(v) and _dia_da_votacao(v) > fim)]
     vistos = set(ja)
     for v in lista:
         vid = str(v.get("id") or "").strip()
@@ -722,7 +732,7 @@ def votacoes_pela_api(ano, desde, ja=(), hoje=None):
         if ORGAO_VOTACOES and (v.get("siglaOrgao") or "").upper() != ORGAO_VOTACOES:
             continue
         dia = _dia_da_votacao(v)
-        if vid in _SIMBOLICAS_LIDAS and dia and dia < hoje:
+        if vid in _SIMBOLICAS_LIDAS and dia and dia < hoje and vid not in forcar:
             continue
         vistos.add(vid)
         votos_ = paginado(f"/votacoes/{vid}/votos")
@@ -772,6 +782,21 @@ def _orientacoes_guardadas(conn, ano):
     return [{"idVotacao": vid, "siglaBancada": lid, "orientacao": voto} for vid, lid, voto in conn.execute(q)]
 
 
+def nominais_sem_votos(linhas_votacoes, com_voto):
+    """{id: dia} das votações do Plenário com placar (votosSim/votosNao) que ainda não têm votos no arquivo."""
+    out = {}
+    for r in linhas_votacoes:
+        vid = (r.get("id") or "").strip()
+        if not vid or vid in com_voto:
+            continue
+        if ORGAO_VOTACOES and (r.get("siglaOrgao") or "").upper() != ORGAO_VOTACOES:
+            continue
+        if (_int(r.get("votosSim")) or 0) + (_int(r.get("votosNao")) or 0) > 0:
+            dt = _dt(r.get("dataHoraRegistro")) or _dt(r.get("data"))
+            out[vid] = dt.date() if dt else None
+    return out
+
+
 def coletar_votacoes(anos) -> int:
     """Um ano que falhar não interrompe os seguintes: fica anotado como pendente e é refeito
     automaticamente na próxima coleta."""
@@ -795,9 +820,14 @@ def coletar_votacoes(anos) -> int:
                 linhas["votacoes"], linhas["votacoesVotos"] = [], []
             ultima = ultima_data_arquivo(linhas["votacoes"])
             com_voto = {(r.get("idVotacao") or "").strip() for r in linhas["votacoesVotos"]}
-            if VOTACOES_API and ano <= hoje.year and (ultima is None or ultima < min(hoje, date(ano, 12, 31))):
+            # nominal que já está no arquivo de votações, com placar, mas ainda sem os votos no arquivo de votos
+            # (02/12/2026: viravam "simbólicas" e as nominais da semana sumiam do relatório)
+            sem_votos = nominais_sem_votos(linhas["votacoes"], com_voto)
+            desde = min((d for d in [ultima, *sem_votos.values()] if d), default=None)
+            if VOTACOES_API and ano <= hoje.year and (
+                    sem_votos or ultima is None or ultima < min(hoje, date(ano, 12, 31))):
                 # a partir do próprio dia da última votação do arquivo (a sessão pode ter seguido)
-                api = votacoes_pela_api(ano, ultima or date(ano, 1, 1), ja=com_voto, hoje=hoje)
+                api = votacoes_pela_api(ano, desde or date(ano, 1, 1), ja=com_voto, hoje=hoje, forcar=set(sem_votos))
                 if api["votacoes"]:
                     log.info("votações %s: arquivo vai até %s; %d votação(ões) nominal(is) completada(s) pela API",
                              ano, ultima or "—", len(api["votacoes"]))

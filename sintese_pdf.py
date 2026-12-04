@@ -499,7 +499,7 @@ def _decisiva(vots):
 def balanco(lista):
     """Números do período para o topo do relatório."""
     b = {"materias": len(lista), "apr_nominal": 0, "apr_simbolica": 0, "rejeitadas": 0, "urgencias": 0, "outras": 0,
-         "vot_nominais": 0, "vot_simbolicas": 0, "outras_nominais": 0}
+         "vot_nominais": 0, "vot_simbolicas": 0, "outras_nominais": 0, "outras_prop_nominal": 0}
     for d in lista:
         vs = d["votacoes"]
         b["vot_simbolicas"] += sum(1 for x in vs if x.get("simbolica"))
@@ -509,6 +509,10 @@ def balanco(lista):
         # emendas, turnos seguintes...
         dec = x if x is not None and x["votacao"].get("aprovacao") and not x.get("simbolica") else None
         b["outras_nominais"] += sum(1 for y in vs if not y.get("simbolica") and y is not dec)
+        # proposição com alguma votação nominal que não entrou em "aprovadas em votação nominal"
+        # (requerimento de urgência nominal, texto rejeitado, só destaques/adiamento nominais...)
+        if dec is None and any(not y.get("simbolica") for y in vs):
+            b["outras_prop_nominal"] += 1
         aprov = x["votacao"].get("aprovacao") if x else None
         if x is None or aprov is None:
             if any(y["votacao"].get("tipo_etapa") == "Urgência" and y["votacao"].get("aprovacao") for y in vs):
@@ -615,7 +619,7 @@ def tabela_sumario(lista, larg, cor_cab, cor_link, zebra):
 
 def grade_cards(cels, larg, est_num, est_rot, fundo, fio, fio_larg, por_linha=4):
     """Cards do balanço em linhas de até `por_linha` (com 7 cards numa linha só as palavras quebravam)."""
-    por_linha = min(por_linha, len(cels)) or 1
+    por_linha = len(cels) if len(cels) <= 5 else min(por_linha, len(cels))   # até 5 cabem numa linha
     linhas = []
     for i in range(0, len(cels), por_linha):
         lin = [[Paragraph(str(n), est_num), Paragraph(r, est_rot)] for n, r in cels[i:i + por_linha]]
@@ -657,9 +661,8 @@ def gerar_varios(lista, agora=None, aviso=None, inicio=None, fim=None):
         cels.append((b["urgencias"], "com urgência aprovada"))
     if b["outras"]:
         cels.append((b["outras"], "só com outras votações (requerimentos, emendas...)"))
-    if b["vot_nominais"]:
-        cels.append((b["vot_nominais"], f"votações nominais: {b['vot_nominais'] - b['outras_nominais']} de "
-                                        f"proposições aprovadas · {b['outras_nominais']} de requerimentos e outras"))
+    if b["outras_prop_nominal"]:
+        cels.append((b["outras_prop_nominal"], "outras proposições com votação nominal"))
     num = ParagraphStyle("bn", fontName="Helvetica-Bold", fontSize=22, leading=26, textColor=AZUL)
     rot = ParagraphStyle("br", fontName="Helvetica", fontSize=8.5, leading=11, textColor=CINZA)
     t = grade_cards(cels, larg, num, rot, ZEBRA, None, 1.5)
