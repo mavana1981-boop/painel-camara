@@ -145,6 +145,16 @@ def sem_repeticoes(ds):
             fica.append(x)
         d["votacoes"] = fica
 
+    # 1b) nominal provisória (painel do portal "PT-", SitCamaraWS "WS-", tramitação "TRAM-N") quando a oficial
+    #     nominal do mesmo dia e da mesma etapa já saiu: o placar do portal pode ter sido lido antes de a
+    #     votação fechar (PEC 34/2024 em 04/12/2026: 409 e 395 no portal, 465 e 448 na oficial)
+    for d in ds:
+        ofi = {(_quando_dia(x), x["votacao"].get("tipo_etapa")) for x in d["votacoes"]
+               if not x.get("simbolica") and not _prov_nominal(x["votacao"])}
+        d["votacoes"] = [x for x in d["votacoes"] if not (
+            not x.get("simbolica") and _prov_nominal(x["votacao"])
+            and (_quando_dia(x), x["votacao"].get("tipo_etapa")) in ofi)]
+
     # 2) entre matérias: a mesma votação (mesmo id, ou mesmo minuto + resultado + requerimento)
     ordem = sorted(range(len(ds)), key=lambda i: (_eh_req(ds[i]), i))    # matéria principal antes do REQ
     dona = {}
@@ -180,7 +190,8 @@ def sem_repeticoes(ds):
             fica = []
             for x in d["votacoes"]:
                 m = _CITA_REQ.search(_txt(x["votacao"].get("descricao_votacao")))
-                alvo = reqs.get(f"req{m.group(1).replace('.', '')}/{m.group(2)}") if m else None
+                num, ano = ((m.group(1) or m.group(3)), (m.group(2) or m.group(4))) if m else (None, None)
+                alvo = reqs.get(f"req{num.replace('.', '')}/{ano}") if m else None
                 if alvo and any(_quando_dia(y) == _quando_dia(x) for y in alvo["votacoes"]):
                     v0 = alvo["votacoes"][0]["votacao"]
                     tamb = v0.setdefault("tambem_em", [])
@@ -193,7 +204,12 @@ def sem_repeticoes(ds):
     return [d for d in ds if d["votacoes"]]
 
 
-_CITA_REQ = re.compile(r"requerimento\s+n[o.]*\s*([\d.]+)\s*/\s*(\d{4})")
+_CITA_REQ = re.compile(r"requerimento\s+n[o.]*\s*([\d.]+)\s*/\s*(\d{4})|\(\s*req\s+n?o?\s*([\d.]+)\s*/\s*(\d{4})\s*\)")
+
+
+def _prov_nominal(v):
+    i = str(v.get("id") or "")
+    return i.startswith(("PT-", "WS-", "TRAM-N"))
 
 
 def provisorias(ds):
