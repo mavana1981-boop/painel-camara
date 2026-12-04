@@ -565,9 +565,9 @@ def _tipo_resultado(res):
     return None
 
 
-# cores do resultado no sumário: urgência aprovada em vermelho; aprovada simbólica em verde; aprovada
-# nominal em verde-escuro, em negrito e com a célula destacada
-_COR_RESULTADO = {"urgencia": ("#c0262d", None), "simbolica": ("#1f8a4c", None), "nominal": ("#0b4f2a", "#cdebd6")}
+# cores do resultado no sumário: urgência aprovada em azul; aprovada simbólica em verde; aprovada nominal em
+# verde mais escuro
+_COR_RESULTADO = {"urgencia": ("#1f5fbf", None), "simbolica": ("#22a05a", None), "nominal": ("#0b4f2a", None)}
 
 
 def tabela_sumario(lista, larg, cor_cab, cor_link, zebra):
@@ -592,6 +592,7 @@ def tabela_sumario(lista, larg, cor_cab, cor_link, zebra):
     w[1] = larg - sum(w)
     t = Table(linhas, colWidths=w, repeatRows=1)
     t.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, 0), cor_cab), ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                           ("VALIGN", (2, 1), (3, -1), "MIDDLE"),      # data e resultado no meio da linha
                            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, zebra]),
                            ("TOPPADDING", (0, 0), (-1, -1), 2.5), ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
                            ("LEFTPADDING", (0, 0), (-1, -1), 4), ("RIGHTPADDING", (0, 0), (-1, -1), 4)] + fundos))
