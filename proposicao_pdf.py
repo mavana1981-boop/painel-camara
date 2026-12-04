@@ -340,6 +340,14 @@ def _quadro_votacoes(d, st, larg, cab_fundo):
     return t
 
 
+def _tambem(v, st):
+    """No relatório em lote, a votação repetida em outras matérias aparece uma vez só, com esta nota."""
+    outras = v.get("tambem_em")
+    if not outras:
+        return []
+    return [Paragraph(f"Mesma votação registrada também em: {_p(', '.join(outras))}.", st["meta"])]
+
+
 def _bloco_votacao(n, x, st, larg, cab_fundo, cor_cl):
     v, c = x["votacao"], x["contagem"]
     out = [Paragraph(f"{n}. {_p(_rotulo(v))} · {_br(v['data'], hora=True)}", st["vt"])]
@@ -351,6 +359,7 @@ def _bloco_votacao(n, x, st, larg, cab_fundo, cor_cl):
         if v.get("descricao_votacao"):
             out.append(Paragraph(f"<b>Resultado:</b> {_p(v['descricao_votacao'])}", st["corpo"]))
         out.append(Paragraph("Votação simbólica — sem placar nem votos individuais.", st["meta"]))
+        out += _tambem(v, st)
         return out
     if v.get("dtq_numero") or v.get("dtq_autoria"):
         out.append(Paragraph(f"<b>Destaque:</b> nº {_p(v.get('dtq_numero') or '—')} · "
@@ -378,6 +387,7 @@ def _bloco_votacao(n, x, st, larg, cab_fundo, cor_cl):
         f' · {c["ABSTENÇÃO"]} abstenção(ões)' + (" · " + " · ".join(extras) if extras else ""), st["corpo"]))
     if v.get("secreta"):
         out.append(Paragraph("Votação secreta — sem votos individuais.", st["meta"]))
+    out += _tambem(v, st)
     out.append(Spacer(1, 2 * mm))
 
     # orientações: institucionais primeiro, em 4 colunas
