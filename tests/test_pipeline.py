@@ -5148,28 +5148,37 @@ def test_meu_pdf_proposicoes_por_situacao():
     linhas = [(7800001, "PL 10/2026", "Pronta para Pauta", True, True, "2026-11-01"),
               (7800002, "PL 11/2026", "Pronta para Pauta", False, True, "2026-10-01"),
               (7800003, "PL 12/2026", "Aguardando Parecer", True, True, "2026-09-01"),
-              (7800004, "PL 13/2026", "Pronta para Pauta", True, False, "2026-08-01")]   # arquivada: fora
+              (7800004, "PL 13/2026", "Pronta para Pauta", True, False, "2026-08-01"),   # arquivada: fora
+              (7800005, "REQ 50/2026", "Pronta para Pauta", True, True, "2026-11-20")]
     try:
         with engine.begin() as c:
             for pid, ident, sit, princ, tram, ds in linhas:
-                c.execute(ins(processos).values(id=pid, identificacao=ident, sigla="PL", situacao=sit,
+                c.execute(ins(processos).values(id=pid, identificacao=ident, sigla=ident.split()[0], situacao=sit,
                                                 tramitando=tram, data_situacao=ds, ementa=f"Ementa do {ident}",
                                                 regime="Ordinário (Art. 151, III, RICD)", orgao="PLEN"))
                 c.execute(ins(autorias).values(processo_id=pid, codigo_deputado=101, principal=princ))
-        assert ("Pronta para Pauta", 2) in meu.situacoes_do_parlamentar(101)
-        assert [r["identificacao"] for r in meu.proposicoes_situacao(101, "Pronta para Pauta", False)] == ["PL 10/2026"]
+        assert ("Pronta para Pauta", 3) in meu.situacoes_do_parlamentar(101)
+        assert sorted(r["identificacao"] for r in meu.proposicoes_situacao(101, "Pronta para Pauta", False)) == \
+            ["PL 10/2026", "REQ 50/2026"]
         cli = _cliente()
         r = cli.get("/meu/101/situacao.pdf?situacao=Pronta+para+Pauta&coautoria=1&coautoria=0")
         assert r.status_code == 200 and r.data[:4] == b"%PDF"
         txt = "".join(p.extract_text() for p in PdfReader(_io.BytesIO(r.data)).pages)
         assert "PL 10/2026" in txt and "PL 11/2026" in txt and "PL 12/2026" not in txt and "PL 13/2026" not in txt
+        assert "REQ 50/2026" in txt
         assert txt.index("PL 11/2026") < txt.index("PL 10/2026")        # parada há mais tempo primeiro
         r = cli.get("/meu/101/situacao.pdf?coautoria=0")                 # todas, só autoria
         txt = "".join(p.extract_text() for p in PdfReader(_io.BytesIO(r.data)).pages)
         assert "Aguardando Parecer" in txt and "PL 12/2026" in txt and "PL 11/2026" not in txt
         html = cli.get("/meu/101?secao=notificacoes").get_data(as_text=True)
-        assert "Imprimir proposições por situação" in html and "Pronta para Pauta (2)" in html
+        assert "Imprimir proposições por situação" in html and "Pronta para Pauta (3)" in html
+        assert "PL — Projeto de Lei (3)" in html and "REQ — Requerimento (1)" in html
+        r = cli.get("/meu/101/situacao.pdf?tipo=REQ&coautoria=1")                       # filtro por tipo
+        txt = "".join(p.extract_text() for p in PdfReader(_io.BytesIO(r.data)).pages)
+        assert "REQ 50/2026" in txt and "PL 10/2026" not in txt
+        assert sorted(r["identificacao"] for r in meu.proposicoes_situacao(101, "Pronta para Pauta", True, "pl")) == \
+            ["PL 10/2026", "PL 11/2026"]
     finally:
         with engine.begin() as c:
-            c.execute(text("DELETE FROM autorias WHERE processo_id BETWEEN 7800001 AND 7800004"))
-            c.execute(text("DELETE FROM processos WHERE id BETWEEN 7800001 AND 7800004"))
+            c.execute(text("DELETE FROM autorias WHERE processo_id BETWEEN 7800001 AND 7800005"))
+            c.execute(text("DELETE FROM processos WHERE id BETWEEN 7800001 AND 7800005"))

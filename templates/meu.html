@@ -396,6 +396,10 @@ document.getElementById('xd-n').textContent=n+' na lista';}
       <option value="">Todas as situações (agrupadas)</option>
       {% for sit, n in situacoes_prop %}<option value="{{ sit }}">{{ sit }} ({{ n }})</option>{% endfor %}
     </select>
+    <select name="tipo">
+      <option value="">Todos os tipos</option>
+      {% for sg, nome, n in tipos_prop %}<option value="{{ sg }}">{{ sg }} — {{ nome }} ({{ n }})</option>{% endfor %}
+    </select>
     <label style="font-size:13px"><input type="checkbox" name="coautoria" value="1" checked> incluir coautorias</label>
     <input type="hidden" name="coautoria" value="0">
     <button class="mini" type="submit">Gerar PDF</button>
