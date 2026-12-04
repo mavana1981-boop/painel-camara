@@ -369,8 +369,13 @@ _ETAPAS_RE = [(rot, re.compile(r"\b(?:" + "|".join(re.escape(k) for k in chaves)
               for rot, chaves in _ETAPAS]
 
 
+_RESSALVA = re.compile(r",?\s*ressalvad[oa]s?\s+(?:o|os|a|as)\s+(?:destaques?|emendas?|dvs)\b[^.;]*")
+
+
 def _classifica(txt):
-    t = _plano(txt)
+    # "Aprovado o Substitutivo..., ressalvado o destaque": o votado é o substitutivo, não o destaque
+    # (PLP 150/2022 em 02/12/2026 saía como "Destaque" e não contava como texto-base)
+    t = _RESSALVA.sub("", _plano(txt))
     if not t:
         return None
     for rotulo, rx in _ETAPAS_RE:

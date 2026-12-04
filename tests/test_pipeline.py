@@ -4814,3 +4814,29 @@ def test_requerimentos_da_materia_ganham_o_objeto_da_tramitacao():
         with engine.begin() as c:
             c.execute(text(f"DELETE FROM votacoes_simbolicas WHERE proposicao_id = {pid}"))
             c.execute(text(f"DELETE FROM votacoes_objeto WHERE votacao_id LIKE '{pid}-%'"))
+
+
+def test_texto_base_nominal_com_ressalva_e_subemenda_substitutiva():
+    """Semana de 1 a 4/12/2026: o card "aprovadas em votação nominal" dava 1. O substitutivo do PLP 150/2022
+    ("..., ressalvado o destaque", 396 × 41) saía como Destaque, e a subemenda substitutiva do PL 4675/2025
+    (311 × 160) não contava como texto-base; as duas caíam na redação final simbólica."""
+    import metrics
+    import sintese_pdf
+    def vt(txt, aprov, simb):
+        v = {"descricao_votacao": txt, "aprovacao": aprov}
+        v["tipo_etapa"] = metrics.tipo_etapa(v)
+        return {"votacao": v, "simbolica": simb}
+    plp150 = [vt("Aprovado o Substitutivo ao Projeto de Lei Complementar nº 150, de 2022, adotado pelo relator, "
+                 "ressalvado o destaque. Sim: 396; Não: 41", True, False),
+              vt("Mantido o texto.", None, True), vt("Aprovada a Redação Final assinada pelo relator.", True, True)]
+    pl4675 = [vt("Rejeitado o Requerimento.", False, True),
+              vt("Aprovada a Subemenda Substitutiva ao Projeto de Lei nº 4.675, de 2025, adotada pelo relator, "
+                 "ressalvados os destaques. Sim: 311; Não: 160", True, False),
+              vt("Rejeitada a Emenda de Plenário nº 21.", False, True),
+              vt("Aprovada a Redação Final assinada pelo relator.", True, True)]
+    assert plp150[0]["votacao"]["tipo_etapa"] == "Substitutivo"
+    assert pl4675[1]["votacao"]["tipo_etapa"] == "Subemenda"
+    b = sintese_pdf.balanco([{"votacoes": plp150}, {"votacoes": pl4675}])
+    assert b["apr_nominal"] == 2 and b["apr_simbolica"] == 0
+    assert metrics.tipo_etapa({"descricao_votacao": "Rejeitada a Subemenda nº 2."}) == "Subemenda"
+    assert sintese_pdf.texto_base([vt("Rejeitada a Subemenda nº 2.", False, True)]) is None   # não substitutiva
