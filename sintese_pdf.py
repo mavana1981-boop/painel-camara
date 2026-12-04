@@ -649,8 +649,7 @@ def gerar_varios(lista, agora=None, aviso=None, inicio=None, fim=None):
                                             textColor=CINZA, spaceBefore=2)),
           Spacer(1, 5 * mm)]
     b = balanco(lista)
-    cels = [(b["materias"], "proposições votadas"), (b["apr_nominal"], "proposições aprovadas em votação nominal"),
-            (b["outras_nominais"], "outras votações nominais (requerimentos, destaques...)"),
+    cels = [(b["materias"], "proposições votadas"), (b["apr_nominal"], "aprovadas em votação nominal"),
             (b["apr_simbolica"], "aprovadas simbolicamente")]
     if b["rejeitadas"]:
         cels.append((b["rejeitadas"], "rejeitadas"))
@@ -658,6 +657,9 @@ def gerar_varios(lista, agora=None, aviso=None, inicio=None, fim=None):
         cels.append((b["urgencias"], "com urgência aprovada"))
     if b["outras"]:
         cels.append((b["outras"], "só com outras votações (requerimentos, emendas...)"))
+    if b["vot_nominais"]:
+        cels.append((b["vot_nominais"], f"votações nominais: {b['vot_nominais'] - b['outras_nominais']} de "
+                                        f"proposições aprovadas · {b['outras_nominais']} de requerimentos e outras"))
     num = ParagraphStyle("bn", fontName="Helvetica-Bold", fontSize=22, leading=26, textColor=AZUL)
     rot = ParagraphStyle("br", fontName="Helvetica", fontSize=8.5, leading=11, textColor=CINZA)
     t = grade_cards(cels, larg, num, rot, ZEBRA, None, 1.5)
