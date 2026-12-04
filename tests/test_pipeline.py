@@ -4856,3 +4856,28 @@ def test_cards_nominais_aprovadas_e_outras():
     b = sintese_pdf.balanco(lista)
     assert b["apr_nominal"] == 2 and b["vot_nominais"] == 6
     assert b["outras_nominais"] == 4          # adiamento, urgência, 2º turno, texto rejeitado
+
+
+def test_relatorio_em_lote_lento_mostra_espera_e_depois_o_pdf():
+    """04/12/2026: com muitas matérias o relatório passava de um minuto e o navegador desistia (499). Agora o
+    pedido devolve uma página que se recarrega sozinha até o PDF ficar pronto."""
+    import time as _t
+    import app as app_mod
+    import lote_pdf
+    orig_g, orig_e = lote_pdf.gerar, app_mod.RELATORIO_ESPERA
+    def lento(f, busca="", modo="completo"):
+        _t.sleep(0.6)
+        return b"%PDF-teste", 3, 3
+    lote_pdf.gerar, app_mod.RELATORIO_ESPERA = lento, 0.05
+    try:
+        cli = _cliente()
+        url = "/votacoes/relatorio.pdf?inicio=2031-01-01&fim=2031-01-02&modo=completo"
+        r = cli.get(url)
+        assert r.status_code == 200 and "Gerando o Resumo de Plenário" in r.get_data(as_text=True)
+        assert 'http-equiv=refresh' in r.get_data(as_text=True)
+        _t.sleep(0.8)
+        r = cli.get(url)
+        assert r.status_code == 200 and r.data.startswith(b"%PDF")
+    finally:
+        lote_pdf.gerar, app_mod.RELATORIO_ESPERA = orig_g, orig_e
+        app_mod._relatorios.clear()
