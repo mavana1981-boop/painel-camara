@@ -4756,3 +4756,16 @@ def test_urgencia_so_do_lado_do_req_nao_some():
     vs = [{"votacao": {"tipo_etapa": "Urgência", "aprovacao": True}, "simbolica": True}]
     b = sintese_pdf.balanco([{"votacoes": vs}])
     assert b["urgencias"] == 1 and b["outras"] == 0
+
+
+def test_sumario_ementa_inteira_e_cor_do_resultado():
+    import sintese_pdf
+    longa = "Altera a Lei nº 12.529, de 30 de novembro de 2011, " * 6
+    def vt(tipo, aprov, simb):
+        return {"votacao": {"tipo_etapa": tipo, "aprovacao": aprov, "data": "2026-12-02T18:00:00"}, "simbolica": simb}
+    lista = [{"ident": "PL 1", "ementa": longa, "votacoes": [vt("Texto principal", True, False)]},
+             {"ident": "PL 2", "ementa": "x", "votacoes": [vt("Redação final", True, True)]},
+             {"ident": "PL 3", "ementa": "y", "votacoes": [vt("Urgência", True, True)]}]
+    ls = sintese_pdf.sumario_linhas(lista)
+    assert ls[0]["ementa"] == " ".join(longa.split()) and "…" not in ls[0]["ementa"]      # não corta
+    assert [r["tipo"] for r in ls] == ["nominal", "simbolica", "urgencia"]
