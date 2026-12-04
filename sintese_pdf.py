@@ -162,14 +162,24 @@ def _voto(t):
             "ABSTENÇÃO": "abstenção"}.get(t, t.capitalize())
 
 
+_MERITO_SUBST = ("1º turno", "Substitutivo", "Subemenda", "Emenda aglutinativa", "Parecer")
+
+
+def _substitutiva(x):
+    """Subemenda/emenda aglutinativa só é texto-base quando substitutiva (PL 4675/2025: "Subemenda Substitutiva")."""
+    t = x["votacao"].get("tipo_etapa")
+    if t in ("Subemenda", "Emenda aglutinativa"):
+        return "substitutiv" in _plano(x["votacao"].get("descricao_votacao"))
+    return t in _MERITO_SUBST
+
+
 def texto_base(vots):
-    """A votação do texto principal (a primeira), ou None."""
-    for x in vots:
-        if x["votacao"].get("tipo_etapa") == "Texto principal":
-            return x
-    for x in vots:
-        if x["votacao"].get("tipo_etapa") in ("1º turno", "Substitutivo", "Parecer"):
-            return x
+    """A votação do texto principal, ou None. Se o texto-base foi votado nominal e simbolicamente (registro
+    provisório e oficial, por exemplo), vale a nominal."""
+    for grupo in ([x for x in vots if x["votacao"].get("tipo_etapa") == "Texto principal"],
+                  [x for x in vots if _substitutiva(x)]):
+        if grupo:
+            return next((x for x in grupo if not x.get("simbolica")), grupo[0])
     return None
 
 
