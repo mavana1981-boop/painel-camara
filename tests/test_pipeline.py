@@ -4602,3 +4602,20 @@ def test_pdf_em_lote_sem_votacoes_repetidas():
     assert len(pec["votacoes"]) == 2 and pec["votacoes"][0]["votacao"]["tambem_em"] == ["REQ 4611/2026"]
     total = sum(len(d["votacoes"]) for d in out)
     assert total == 2 + 1 + 1 + 1 + 1 + 3 + 1           # PEC, PL 4754, PLP 321, PL 5756, PL 6200, PL 3965, PL 2653
+
+
+def test_em_votacao_nao_mostra_o_req_de_urgencia_nas_votacoes_de_merito():
+    """PL 4675/2025, 03/12/2026: emendas e redação final vinham com "Em votação: REQ 4612/2025 — Requer regime de
+    urgência..." (o objeto que a Câmara liga às simbólicas). No mérito, essa ementa não aparece."""
+    import metrics
+    import proposicao_pdf
+    eta = "REQ 4612/2025 — Requer regime de urgência para apreciação do Projeto de Lei nº 4.675, de 2025"
+    for descr, tipo in (("Rejeitada a Emenda de Plenário nº 21.", "Emenda"),
+                        ("Aprovada a Redação Final assinada pelo relator.", "Redação final"),
+                        ("Aprovado o Projeto de Lei nº 2.653, de 2026.", "Texto principal")):
+        v = {"descricao_votacao": descr, "etapa": eta}
+        v["tipo_etapa"] = metrics.tipo_etapa(v)
+        assert v["tipo_etapa"] == tipo and proposicao_pdf._em_votacao(v) is None
+    v = {"descricao_votacao": "Rejeitado o Requerimento.", "etapa": eta}
+    v["tipo_etapa"] = metrics.tipo_etapa(v)
+    assert v["tipo_etapa"] == "Urgência" and proposicao_pdf._em_votacao(v) == eta     # a urgência em si: fica

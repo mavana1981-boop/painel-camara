@@ -6,6 +6,7 @@ e quem votou contra a orientação do próprio partido) e o histórico de mudan�
 Mesmo cabeçalho dos outros PDFs do painel.
 """
 import io
+import re
 from datetime import datetime
 
 from reportlab.lib import colors
@@ -340,6 +341,21 @@ def _quadro_votacoes(d, st, larg, cab_fundo):
     return t
 
 
+_MERITO = {"Redação final", "1º turno", "2º turno", "Destaque", "Emenda aglutinativa", "Subemenda", "Substitutivo",
+           "Emenda", "Parecer", "Texto principal"}
+
+
+def _em_votacao(v):
+    """O que vai em "Em votação:". A Câmara liga as simbólicas da matéria (emendas, destaque, substitutivo,
+    redação final) ao requerimento de urgência; a ementa desse REQ não é o que estava em votação."""
+    if v.get("complemento"):
+        return v["complemento"]
+    etapa = v.get("etapa")
+    if etapa and v.get("tipo_etapa") in _MERITO and re.match(r"\s*REQ\s+[\d.]+\s*/", etapa):
+        return None
+    return etapa
+
+
 def _tambem(v, st):
     """No relatório em lote, a votação repetida em outras matérias aparece uma vez só, com esta nota."""
     outras = v.get("tambem_em")
@@ -352,10 +368,8 @@ def _bloco_votacao(n, x, st, larg, cab_fundo, cor_cl):
     v, c = x["votacao"], x["contagem"]
     out = [Paragraph(f"{n}. {_p(_rotulo(v))} · {_br(v['data'], hora=True)}", st["vt"])]
     if x.get("simbolica"):
-        if v.get("complemento"):
-            out.append(Paragraph(f"<b>Em votação:</b> {_p(v['complemento'])}", st["corpo"]))
-        elif v.get("etapa"):
-            out.append(Paragraph(f"<b>Em votação:</b> {_p(v['etapa'])}", st["corpo"]))
+        if _em_votacao(v):
+            out.append(Paragraph(f"<b>Em votação:</b> {_p(_em_votacao(v))}", st["corpo"]))
         if v.get("descricao_votacao"):
             out.append(Paragraph(f"<b>Resultado:</b> {_p(v['descricao_votacao'])}", st["corpo"]))
         out.append(Paragraph("Votação simbólica — sem placar nem votos individuais.", st["meta"]))
@@ -369,10 +383,8 @@ def _bloco_votacao(n, x, st, larg, cab_fundo, cor_cl):
     elif v.get("objeto"):      # o título já diz o que foi votado
         if v.get("complemento"):
             out.append(Paragraph(f"<b>Requerimento:</b> {_p(v['complemento'])}", st["corpo"]))
-    elif v.get("complemento"):
-        out.append(Paragraph(f"<b>Em votação:</b> {_p(v['complemento'])}", st["corpo"]))
-    elif v.get("etapa"):
-        out.append(Paragraph(f"<b>Em votação:</b> {_p(v['etapa'])}", st["corpo"]))
+    elif _em_votacao(v):
+        out.append(Paragraph(f"<b>Em votação:</b> {_p(_em_votacao(v))}", st["corpo"]))
     if v.get("descricao_votacao"):
         out.append(Paragraph(f"<b>Resultado:</b> {_p(v['descricao_votacao'])}", st["corpo"]))
     extras = []
