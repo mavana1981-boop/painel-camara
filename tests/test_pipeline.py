@@ -4908,3 +4908,27 @@ def test_cards_outras_votacoes_nominais_e_urgencia_do_req_nos_apensados():
     out = lote_pdf.sem_repeticoes(ds)
     assert [d["ident"] for d in out] == ["REQ 4599/2026"]
     assert out[0]["votacoes"][0]["votacao"]["tambem_em"] == ["PL 2509/2022", "PL 71/2023"]
+
+
+def test_dedup_provisorias_da_pec_e_urgencia_do_req_na_materia():
+    """PEC 34/2024: o portal gravou 409 e 395 (lidos antes de fechar) e a oficial saiu com 465 e 448; a
+    provisória sai. PLP 321/2026: "(REQ 4612/2026)" pela tramitação às 11:00 e a oficial no REQ 4612 às 13:37:
+    fica só no REQ."""
+    from datetime import datetime as _dt
+    import lote_pdf
+    def vt(i, tipo, q, txt="x", simb=False, sim=1, nao=0):
+        return {"votacao": {"id": i, "tipo_etapa": tipo, "data": q, "descricao_votacao": txt, "aprovacao": True},
+                "simbolica": simb, "contagem": {"SIM": sim, "NÃO": nao}}
+    d4 = _dt(2034, 12, 4, 12, 0)
+    pec = {"ident": "PEC 34/2024", "votacoes": [
+        vt("PT-1-2", "2º turno", d4, sim=409), vt("PT-1-3", "1º turno", d4, sim=395, nao=2),
+        vt("2458742-130", "1º turno", _dt(2034, 12, 4, 11, 55), sim=448, nao=3),
+        vt("2458742-137", "2º turno", _dt(2034, 12, 4, 12, 43), sim=465)]}
+    unan = "Aprovado, por unanimidade, o Requerimento de Urgência (Art. 155 do RICD)"
+    req = {"ident": "REQ 4612/2034", "votacoes": [vt("2661809-7", "Urgência", _dt(2034, 12, 3, 13, 37), unan, True)]}
+    plp = {"ident": "PLP 321/2034", "votacoes": [vt("TRAM-9", "Urgência", _dt(2034, 12, 3, 11, 0),
+                                                  unan + " (REQ 4612/2034)", True)]}
+    out = lote_pdf.sem_repeticoes([pec, req, plp])
+    assert [d["ident"] for d in out] == ["PEC 34/2024", "REQ 4612/2034"]
+    assert [x["votacao"]["id"] for x in out[0]["votacoes"]] == ["2458742-130", "2458742-137"]
+    assert out[1]["votacoes"][0]["votacao"]["tambem_em"] == ["PLP 321/2034"]
