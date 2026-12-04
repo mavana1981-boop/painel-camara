@@ -419,16 +419,64 @@ def proposicao_relatorio_pdf():
                     headers={"Content-Disposition": f'inline; filename="relatorio-{nome}.pdf"'})
 
 
+# Relatório em lote gerado em segundo plano: com muitas matérias passa de um minuto e o navegador do celular
+# desistia (HTTP 499 em 04/12/2026). O pedido espera até RELATORIO_ESPERA s; se não ficou pronto, devolve uma
+# página "gerando..." que se recarrega sozinha até o PDF sair. Pedidos iguais em seguida reaproveitam o mesmo.
+RELATORIO_ESPERA = float(os.environ.get("RELATORIO_ESPERA", "20"))
+RELATORIO_VALIDADE = 180          # segundos que um PDF pronto serve para o mesmo pedido
+_relatorios = {}                  # chave do pedido -> {"status", "quando", "pdf", "total", "n", "evento"}
+_relatorios_lock = threading.Lock()
+
+
+def _gerar_relatorio(chave, f, busca, modo):
+    import lote_pdf
+    job = _relatorios[chave]
+    try:
+        job["pdf"], job["total"], job["n"] = lote_pdf.gerar(f, busca, modo)
+        job["status"] = "pronto"
+    except Exception:
+        logging.exception("falha ao gerar o relatório em lote")
+        job["status"] = "erro"
+    finally:
+        job["quando"] = time.time()
+        job["evento"].set()
+
+
 @app.route("/votacoes/relatorio.pdf")
 def votacoes_relatorio_pdf():
     """Relatório (completo ou sintético) de todas as matérias da lista filtrada da aba Votações,
     com as votações do período (nominais e simbólicas)."""
-    import lote_pdf
     from flask import Response
     f, _ = _contexto_filtros()
     busca = (request.args.get("busca") or "").strip()
     modo = "sintetico" if request.args.get("modo") == "sintetico" else "completo"
-    pdf, total, n = lote_pdf.gerar(f, busca, modo)
+    chave = (f.inicio, f.fim, getattr(f, "sigla", ""), busca, modo)
+    agora = time.time()
+    with _relatorios_lock:
+        for k in [k for k, j in _relatorios.items() if j["status"] != "rodando" and agora - j["quando"] > 600]:
+            _relatorios.pop(k, None)
+        job = _relatorios.get(chave)
+        if not job or (job["status"] != "rodando" and agora - job["quando"] > RELATORIO_VALIDADE) \
+                or job["status"] == "erro":
+            job = _relatorios[chave] = {"status": "rodando", "quando": agora, "pdf": None, "total": 0, "n": 0,
+                                        "evento": threading.Event()}
+            threading.Thread(target=_gerar_relatorio, args=(chave, f, busca, modo), daemon=True).start()
+    job["evento"].wait(RELATORIO_ESPERA)
+    if job["status"] == "rodando":
+        seg = int(time.time() - job["quando"])
+        return Response(
+            "<!doctype html><html lang=pt-br><head><meta charset=utf-8>"
+            "<meta name=viewport content='width=device-width,initial-scale=1'>"
+            "<meta http-equiv=refresh content=4><title>Gerando relatório…</title></head>"
+            "<body style='font-family:system-ui,sans-serif;padding:32px;color:#1b3350'>"
+            "<h2>Gerando o Resumo de Plenário…</h2>"
+            f"<p>Há muitas matérias no período; o arquivo abre sozinho quando ficar pronto ({seg} s até agora).</p>"
+            "<p style='color:#5f6b76'>Pode deixar esta aba aberta.</p></body></html>",
+            mimetype="text/html", headers={"Cache-Control": "no-store"})
+    if job["status"] == "erro":
+        return Response("Não foi possível gerar o relatório agora. Tente de novo em instantes.", status=500,
+                        mimetype="text/plain")
+    pdf, total, n = job["pdf"], job["total"], job["n"]
     if not pdf:
         return Response("Nenhuma matéria com votação no Plenário para os filtros escolhidos.", status=404,
                         mimetype="text/plain")

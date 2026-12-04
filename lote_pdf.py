@@ -18,7 +18,10 @@ import sintese_pdf
 from db import engine, sem_acento
 
 LIMITE = int(os.environ.get("PDF_LOTE_LIMITE", "0") or 0)   # 0 = sem limite de matérias por arquivo
-PRAZO_BUSCA = 30     # segundos gastos, no total, buscando nº/autoria dos destaques na Câmara
+# segundos gastos, no total, buscando nº/autoria dos destaques no serviço antigo da Câmara. 0 = não busca: no
+# lote vale o que já está guardado (a tela de cada votação busca e guarda). Em 04/12/2026 o serviço respondia
+# 404 para quase tudo e cada relatório perdia 30 s nisso.
+PRAZO_BUSCA = int(os.environ.get("PDF_LOTE_PRAZO_BUSCA", "0"))
 PRAZO_TOTAL = int(os.environ.get("PDF_LOTE_PRAZO", "200"))  # segundos montando as matérias (timeout do gunicorn: 300)
 
 
