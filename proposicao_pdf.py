@@ -544,6 +544,8 @@ def gerar_varios(lista, titulo="Votações no Plenário", sub="", agora=None, av
             (b["apr_simbolica"], "aprovadas simbolicamente")]
     if b["rejeitadas"]:
         cels.append((b["rejeitadas"], "rejeitadas"))
+    if b["urgencias"]:
+        cels.append((b["urgencias"], "com urgência aprovada"))
     if b["outras"]:
         cels.append((b["outras"], "só com outras votações"))
     t = Table([[[Paragraph(str(n), st["num"]), Paragraph(r, st["numrot"])] for n, r in cels]],

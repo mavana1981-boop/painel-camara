@@ -381,7 +381,8 @@ def test_resumo_de_plenario_titulo_e_balanco():
              {"votacoes": [vt("Texto principal", False, False)]},
              {"votacoes": [vt("Urgência", True, True)]}]
     b = sp.balanco(lista)
-    assert (b["materias"], b["apr_nominal"], b["apr_simbolica"], b["rejeitadas"], b["outras"]) == (5, 1, 2, 1, 1)
+    assert (b["materias"], b["apr_nominal"], b["apr_simbolica"], b["rejeitadas"], b["urgencias"], b["outras"]) == \
+        (5, 1, 2, 1, 1, 0)                                  # a só com urgência aprovada tem casa própria
     assert (b["vot_nominais"], b["vot_simbolicas"]) == (2, 5)
 
 def test_complemento_sem_o_servico():
@@ -4719,3 +4720,39 @@ def test_provisorias_nao_somem_quando_a_api_falha():
     ds = [{"ident": "PL 1", "votacoes": [{"votacao": {"id": "TRAM-1"}}, {"votacao": {"id": "2458742-9"}}]},
           {"ident": "PL 2", "votacoes": [{"votacao": {"id": "PT-9-1"}}]}]
     assert lote_pdf.provisorias(ds) == 2
+
+
+def test_urgencia_so_do_lado_do_req_nao_some():
+    """02/12/2026: a Câmara gravou várias urgências só no REQ (REQ 4537/2026, "Aprovado, por unanimidade, o
+    Requerimento de Urgência"), sem cópia na matéria. Elas ficam; a do REQ 3538/2025, repetida em cada PL, não."""
+    from datetime import datetime as _dt
+    import collector
+    from db import votacoes_simbolicas
+    q = _dt(2033, 12, 2, 19, 27)
+    simb = {
+        "2660013-7": {"id": "2660013-7", "ano": 2033, "data": q, "proposicao_id": 2660013, "sigla_materia": "REQ",
+                      "numero_materia": 4537, "ano_materia": 2033,
+                      "descricao_votacao": "Aprovado, por unanimidade, o Requerimento de Urgência (Art. 155 do RICD)."},
+        "2552505-8": {"id": "2552505-8", "ano": 2033, "data": q, "proposicao_id": 2552505, "sigla_materia": "REQ",
+                      "numero_materia": 3538, "ano_materia": 2033,
+                      "descricao_votacao": "Aprovado por unanimidade o Requerimento de Urgência (art. 155 do RICD)."},
+        "2593299-18": {"id": "2593299-18", "ano": 2033, "data": q, "proposicao_id": 2593299, "sigla_materia": "PL",
+                       "numero_materia": 6200, "ano_materia": 2025,
+                       "descricao_votacao": "Aprovado o requerimento nº 3538/2033, Do Sr. Rodrigo Gambale, que "
+                                            "solicita urgência (art. 155) para o PL 5875/2013."},
+    }
+    orig = collector._materia_da_simbolica
+    collector._materia_da_simbolica = lambda c, s, buscar_api=True: None
+    try:
+        with engine.begin() as c:
+            collector._gravar_simbolicas(c, 2033, simb, parcial=True)
+        ids = {r[0] for r in _q("SELECT id FROM votacoes_simbolicas WHERE ano = 2033")}
+        assert ids == {"2660013-7", "2593299-18"}
+    finally:
+        collector._materia_da_simbolica = orig
+        with engine.begin() as c:
+            c.execute(text("DELETE FROM votacoes_simbolicas WHERE ano = 2033"))
+    import sintese_pdf
+    vs = [{"votacao": {"tipo_etapa": "Urgência", "aprovacao": True}, "simbolica": True}]
+    b = sintese_pdf.balanco([{"votacoes": vs}])
+    assert b["urgencias"] == 1 and b["outras"] == 0

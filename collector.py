@@ -598,13 +598,28 @@ def _materia_da_simbolica(conn, simb, buscar_api=True, limite_api=400):
         log.info("votações simbólicas: %d matéria(s) identificada(s) pela API", pedidos)
 
 
+_REQ_CITADO = re.compile(r"requerimento\s+n[o.]*\s*([\d.]+)\s*/\s*(\d{4})")
+
+
 def _gravar_simbolicas(conn, ano, simb, parcial=False, corte=None):
     """Substitui as votações simbólicas do Plenário do ano (só as ligadas a uma matéria).
     parcial=True: substitui só as simbólicas recebidas. corte: as provisórias desse dia em diante ficam."""
     _materia_da_simbolica(conn, simb, buscar_api=VOTACOES_API)
+    # a votação ligada ao REQ só repete a do lado da matéria quando a Câmara também a gravou na matéria
+    # ("Aprovado o requerimento nº 3538/2025..." em cada PL). Muitas urgências de 02/12/2026 (REQ 4537, 4517,
+    # 4513, 4439, 4438, 4427, 3561, 4600/2026) só existem do lado do REQ e sumiam do relatório.
+    citados = set()
+    for v in simb.values():
+        if (v.get("sigla_materia") or "").upper() != "REQ":
+            for n, a in _REQ_CITADO.findall(_plano_txt(v.get("descricao_votacao"))):
+                citados.add((int(n.replace(".", "")), int(a)))
+
+    def _repetida(v):
+        return (v.get("sigla_materia") or "").upper() == "REQ" and (
+            not v.get("numero_materia") or (int(v["numero_materia"]), int(v.get("ano_materia") or 0)) in citados)
     linhas = [{k: v.get(k) for k in _COLS_SIMB} for v in simb.values()
               if (v.get("proposicao_id") or v.get("sigla_materia"))
-              and (v.get("sigla_materia") or "").upper() != "REQ"        # repetem a votação do lado da matéria
+              and not _repetida(v)
               and not _plano_txt(v.get("descricao_votacao")).startswith("alteracao do regime de tramitacao")]
     ids = [x["id"] for x in linhas]
     if parcial:
