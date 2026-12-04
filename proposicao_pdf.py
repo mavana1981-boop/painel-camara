@@ -537,7 +537,8 @@ def gerar_varios(lista, titulo="Votações no Plenário", sub="", agora=None, av
     cab_fundo = colors.HexColor("#eef3f0")
     import sintese_pdf
     b = sintese_pdf.balanco(lista)
-    cels = [(b["materias"], "proposições votadas"), (b["apr_nominal"], "aprovadas em votação nominal"),
+    cels = [(b["materias"], "proposições votadas"), (b["apr_nominal"], "proposições aprovadas em votação nominal"),
+            (b["outras_nominais"], "outras votações nominais (requerimentos, destaques...)"),
             (b["apr_simbolica"], "aprovadas simbolicamente")]
     if b["rejeitadas"]:
         cels.append((b["rejeitadas"], "rejeitadas"))
@@ -545,12 +546,7 @@ def gerar_varios(lista, titulo="Votações no Plenário", sub="", agora=None, av
         cels.append((b["urgencias"], "com urgência aprovada"))
     if b["outras"]:
         cels.append((b["outras"], "só com outras votações"))
-    t = Table([[[Paragraph(str(n), st["num"]), Paragraph(r, st["numrot"])] for n, r in cels]],
-              colWidths=[larg / len(cels)] * len(cels))
-    t.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), cor_cl), ("VALIGN", (0, 0), (-1, -1), "TOP"),
-                           ("LINEAFTER", (0, 0), (-2, 0), 0.6, colors.white),
-                           ("TOPPADDING", (0, 0), (-1, -1), 6), ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
-                           ("LEFTPADDING", (0, 0), (-1, -1), 8)]))
+    t = sintese_pdf.grade_cards(cels, larg, st["num"], st["numrot"], cor_cl, None, 0.6)
     el = [Paragraph("Balanço do período", st["sec"]), t, Spacer(1, 2 * mm),
           Paragraph(f"{b['vot_nominais']} votação(ões) nominal(is) e {b['vot_simbolicas']} simbólica(s). A matéria "
                     f"conta como aprovada pela votação do texto-base (ou, sem ela no período, da redação final).",

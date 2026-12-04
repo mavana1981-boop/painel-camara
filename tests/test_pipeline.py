@@ -4840,3 +4840,19 @@ def test_texto_base_nominal_com_ressalva_e_subemenda_substitutiva():
     assert b["apr_nominal"] == 2 and b["apr_simbolica"] == 0
     assert metrics.tipo_etapa({"descricao_votacao": "Rejeitada a Subemenda nº 2."}) == "Subemenda"
     assert sintese_pdf.texto_base([vt("Rejeitada a Subemenda nº 2.", False, True)]) is None   # não substitutiva
+
+
+def test_cards_nominais_aprovadas_e_outras():
+    """Card de proposições aprovadas em votação nominal (texto-base) e card das outras votações nominais
+    (requerimentos, destaques, emendas, 2º turno...)."""
+    import sintese_pdf
+    def vt(tipo, aprov, simb):
+        return {"votacao": {"tipo_etapa": tipo, "aprovacao": aprov, "descricao_votacao": "Subemenda Substitutiva"},
+                "simbolica": simb}
+    lista = [{"votacoes": [vt("Adiamento", False, False), vt("Subemenda", True, False), vt("Redação final", True, True)]},
+             {"votacoes": [vt("Urgência", True, False)]},                                   # REQ 4599 nominal
+             {"votacoes": [vt("1º turno", True, False), vt("2º turno", True, False)]},       # PEC: 1 + 1 outra
+             {"votacoes": [vt("Texto principal", False, False)]}]                            # rejeitada nominal
+    b = sintese_pdf.balanco(lista)
+    assert b["apr_nominal"] == 2 and b["vot_nominais"] == 6
+    assert b["outras_nominais"] == 4          # adiamento, urgência, 2º turno, texto rejeitado

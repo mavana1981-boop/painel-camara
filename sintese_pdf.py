@@ -499,12 +499,16 @@ def _decisiva(vots):
 def balanco(lista):
     """Números do período para o topo do relatório."""
     b = {"materias": len(lista), "apr_nominal": 0, "apr_simbolica": 0, "rejeitadas": 0, "urgencias": 0, "outras": 0,
-         "vot_nominais": 0, "vot_simbolicas": 0}
+         "vot_nominais": 0, "vot_simbolicas": 0, "outras_nominais": 0}
     for d in lista:
         vs = d["votacoes"]
         b["vot_simbolicas"] += sum(1 for x in vs if x.get("simbolica"))
         b["vot_nominais"] += sum(1 for x in vs if not x.get("simbolica"))
         x = _decisiva(vs)
+        # votações nominais que não são a do texto-base que aprovou a matéria: requerimentos, destaques,
+        # emendas, turnos seguintes...
+        dec = x if x is not None and x["votacao"].get("aprovacao") and not x.get("simbolica") else None
+        b["outras_nominais"] += sum(1 for y in vs if not y.get("simbolica") and y is not dec)
         aprov = x["votacao"].get("aprovacao") if x else None
         if x is None or aprov is None:
             if any(y["votacao"].get("tipo_etapa") == "Urgência" and y["votacao"].get("aprovacao") for y in vs):
@@ -609,6 +613,22 @@ def tabela_sumario(lista, larg, cor_cab, cor_link, zebra):
     return t
 
 
+def grade_cards(cels, larg, est_num, est_rot, fundo, fio, fio_larg, por_linha=4):
+    """Cards do balanço em linhas de até `por_linha` (com 7 cards numa linha só as palavras quebravam)."""
+    por_linha = min(por_linha, len(cels)) or 1
+    linhas = []
+    for i in range(0, len(cels), por_linha):
+        lin = [[Paragraph(str(n), est_num), Paragraph(r, est_rot)] for n, r in cels[i:i + por_linha]]
+        linhas.append(lin + [""] * (por_linha - len(lin)))
+    t = Table(linhas, colWidths=[larg / por_linha] * por_linha)
+    t.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), fundo), ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                           ("LINEAFTER", (0, 0), (-2, -1), fio_larg, colors.white),
+                           ("LINEBELOW", (0, 0), (-1, -2), fio_larg, colors.white),
+                           ("TOPPADDING", (0, 0), (-1, -1), 6), ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
+                           ("LEFTPADDING", (0, 0), (-1, -1), 8)]))
+    return t
+
+
 def _plural(n, um, varios):
     return f"{n} {um if n == 1 else varios}"
 
@@ -629,7 +649,8 @@ def gerar_varios(lista, agora=None, aviso=None, inicio=None, fim=None):
                                             textColor=CINZA, spaceBefore=2)),
           Spacer(1, 5 * mm)]
     b = balanco(lista)
-    cels = [(b["materias"], "proposições votadas"), (b["apr_nominal"], "aprovadas em votação nominal"),
+    cels = [(b["materias"], "proposições votadas"), (b["apr_nominal"], "proposições aprovadas em votação nominal"),
+            (b["outras_nominais"], "outras votações nominais (requerimentos, destaques...)"),
             (b["apr_simbolica"], "aprovadas simbolicamente")]
     if b["rejeitadas"]:
         cels.append((b["rejeitadas"], "rejeitadas"))
@@ -639,11 +660,7 @@ def gerar_varios(lista, agora=None, aviso=None, inicio=None, fim=None):
         cels.append((b["outras"], "só com outras votações (requerimentos, emendas...)"))
     num = ParagraphStyle("bn", fontName="Helvetica-Bold", fontSize=22, leading=26, textColor=AZUL)
     rot = ParagraphStyle("br", fontName="Helvetica", fontSize=8.5, leading=11, textColor=CINZA)
-    t = Table([[[Paragraph(str(n), num), Paragraph(r, rot)] for n, r in cels]], colWidths=[larg / len(cels)] * len(cels))
-    t.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), ZEBRA), ("VALIGN", (0, 0), (-1, -1), "TOP"),
-                           ("LINEAFTER", (0, 0), (-2, 0), 1.5, colors.white),
-                           ("TOPPADDING", (0, 0), (-1, -1), 6), ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
-                           ("LEFTPADDING", (0, 0), (-1, -1), 8)]))
+    t = grade_cards(cels, larg, num, rot, ZEBRA, None, 1.5)
     el += [t, Spacer(1, 2.5 * mm),
            Paragraph(f"No período, {_plural(b['vot_nominais'], 'votação nominal', 'votações nominais')} e "
                      f"{_plural(b['vot_simbolicas'], 'votação simbólica', 'votações simbólicas')}. A matéria conta "
