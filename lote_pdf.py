@@ -2,16 +2,24 @@
 
 Cada matéria entra com as votações do período escolhido (nominais e simbólicas), uma abaixo da outra
 (sem página própria, para economizar papel), com marcador no sumário lateral do leitor de PDF.
+
+Sem limite fixo de matérias: entram todas as dos filtros. Só se a montagem passar de PRAZO_TOTAL segundos
+(período enorme) o arquivo para ali e avisa quantas ficaram de fora — o pedido precisa caber no tempo do servidor.
+
+A mesma votação não aparece duas vezes (ver `sem_repeticoes`).
 """
+import os
+import re
 import time
 
 import metrics
 import proposicao_pdf
 import sintese_pdf
-from db import engine
+from db import engine, sem_acento
 
-LIMITE = 60          # matérias por arquivo (o pedido precisa caber no tempo do servidor)
+LIMITE = int(os.environ.get("PDF_LOTE_LIMITE", "0") or 0)   # 0 = sem limite de matérias por arquivo
 PRAZO_BUSCA = 30     # segundos gastos, no total, buscando nº/autoria dos destaques na Câmara
+PRAZO_TOTAL = int(os.environ.get("PDF_LOTE_PRAZO", "200"))  # segundos montando as matérias (timeout do gunicorn: 300)
 
 
 def _busca_sql(busca, p):
@@ -55,19 +63,132 @@ def materias(f, busca=""):
     return saida
 
 
+# ---------------- sem repetições ----------------
+# A mesma votação chega ao relatório por mais de um caminho:
+# - a Câmara grava a urgência de "PL X e seus apensados" uma vez em cada apensado (REQ 3538/2025 em 25 PLs);
+# - a decisão de um requerimento achada na tramitação entra no próprio REQ e na matéria principal
+#   ("... (REQ 4437/2026)" no PL 4754/2024 e o mesmo texto no REQ 4437/2026);
+# - a provisória da tramitação continua ao lado da oficial já publicada, às vezes em dobro
+#   ("Aprovado o requerimento nº 4607/2026, Da Sra" às 13:55, duas vezes, e a oficial às 21:11).
+
+_SUFIXO_REQ = re.compile(r"\s*\(\s*(req\s*n?o?\s*[\d.]+\s*/\s*\d{4})\s*\)\s*$")
+_ESPECIFICO = re.compile(r"\d[\d.]*\s*/\s*\d{4}|\bn[o]\s*\d")   # cita nº de requerimento/matéria
+
+
+def _txt(s):
+    s = " ".join(sem_acento(s or "").lower().replace("nº", "no").replace("n°", "no").split())
+    return s.rstrip(" .;")
+
+
+def _req(ident):
+    m = re.match(r"\s*REQ\s+([\d.]+)\s*/\s*(\d{4})", ident or "", re.I)
+    return f"req{m.group(1).replace('.', '')}/{m.group(2)}" if m else None
+
+
+def _assinatura(x, d):
+    """(texto do resultado sem o sufixo "(REQ n/aaaa)", requerimento votado ou None)."""
+    t = _txt(x["votacao"].get("descricao_votacao"))
+    m = _SUFIXO_REQ.search(t)
+    req = None
+    if m:
+        req = re.sub(r"[\s.]|no", "", m.group(1))
+        t = t[:m.start()].rstrip(" .;")
+    return t, req or _req(d.get("ident"))
+
+
+def _minuto(v):
+    q = proposicao_pdf._quando(v.get("data"))
+    return q.replace(second=0, microsecond=0) if q else None
+
+
+def _provisoria(v):
+    return str(v.get("id") or "").startswith("TRAM-")
+
+
+def _chave(x, d):
+    """Identidade da votação entre matérias diferentes, ou None quando o texto é genérico demais
+    ("Rejeitado o Requerimento.") para afirmar que é a mesma."""
+    v = x["votacao"]
+    t, req = _assinatura(x, d)
+    if not t or not (req or _ESPECIFICO.search(t)):
+        return None
+    c = x.get("contagem") or {}
+    placar = None if x.get("simbolica") else (c.get("SIM"), c.get("NÃO"))
+    return (_minuto(v), bool(x.get("simbolica")), placar, t, req)
+
+
+def _eh_req(d):
+    return bool(_req(d.get("ident")))
+
+
+def sem_repeticoes(ds):
+    """Tira do lote as votações repetidas. Fica a ocorrência da matéria principal (não-REQ, a primeira da
+    lista); nas outras ela sai e a que ficou anota "também registrada em". Matéria que fica sem nenhuma
+    votação sai do arquivo. Devolve a nova lista."""
+    # 1) dentro da matéria: provisória que repete uma oficial do mesmo dia, ou outra provisória igual
+    for d in ds:
+        oficiais = [(_quando_dia(x), _assinatura(x, d)[0]) for x in d["votacoes"] if not _provisoria(x["votacao"])]
+        fica, vistas = [], set()
+        for x in d["votacoes"]:
+            if _provisoria(x["votacao"]):
+                dia, t = _quando_dia(x), _assinatura(x, d)[0]
+                if len(t) >= 20 and any(o_dia == dia and (o.startswith(t) or t.startswith(o)) and len(o) >= 20
+                                        for o_dia, o in oficiais):
+                    continue
+                k = (_minuto(x["votacao"]), t)
+                if k in vistas:
+                    continue
+                vistas.add(k)
+            fica.append(x)
+        d["votacoes"] = fica
+
+    # 2) entre matérias: a mesma votação (mesmo id, ou mesmo minuto + resultado + requerimento)
+    ordem = sorted(range(len(ds)), key=lambda i: (_eh_req(ds[i]), i))    # matéria principal antes do REQ
+    dona = {}
+    for i in ordem:
+        d = ds[i]
+        fica = []
+        for x in d["votacoes"]:
+            ks = [("id", x["votacao"].get("id"))]
+            k = _chave(x, d)
+            if k:
+                ks.append(k)
+            achou = next((dona[k] for k in ks if k in dona), None)
+            if achou is not None:
+                tamb = achou["votacao"].setdefault("tambem_em", [])
+                if d["ident"] not in tamb:
+                    tamb.append(d["ident"])
+                continue
+            for k in ks:
+                dona[k] = x
+            fica.append(x)
+        d["votacoes"] = fica
+    return [d for d in ds if d["votacoes"]]
+
+
+def _quando_dia(x):
+    q = proposicao_pdf._quando(x["votacao"].get("data"))
+    return q.date() if q else None
+
+
 def gerar(f, busca="", modo="completo"):
     """(pdf, total de matérias encontradas, matérias no arquivo)."""
     lista = materias(f, busca)
-    t0, ds = time.monotonic(), []
-    for pid, vid in lista[:LIMITE]:
+    t0, ds, lidas = time.monotonic(), [], 0
+    for pid, vid in (lista[:LIMITE] if LIMITE else lista):
+        if time.monotonic() - t0 > PRAZO_TOTAL:
+            break
+        lidas += 1
         d = proposicao_pdf.dados(pid, vid, inicio=f.inicio, fim=f.fim, buscar=time.monotonic() - t0 < PRAZO_BUSCA)
         if d and d["votacoes"]:
             ds.append(d)
+    ds = sem_repeticoes(ds)
     if not ds:
         return None, len(lista), 0
-    aviso = (f"Este arquivo traz as {LIMITE} matérias com votação mais recente, de {len(lista)} encontradas nos "
-             f"filtros. Para imprimir as demais, diminua o período ou escolha um tipo de matéria."
-             if len(lista) > LIMITE else None)
+    aviso = (f"Este arquivo traz as {lidas} matérias com votação mais recente, de {len(lista)} encontradas nos "
+             f"filtros (o período é grande demais para um arquivo só). Para imprimir as demais, diminua o "
+             f"período ou escolha um tipo de matéria."
+             if lidas < len(lista) else None)
     # uma matéria abaixo da outra (sem página própria para cada uma)
     if modo == "sintetico":
         return sintese_pdf.gerar_varios(ds, aviso=aviso, inicio=f.inicio, fim=f.fim), len(lista), len(ds)

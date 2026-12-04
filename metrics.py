@@ -383,6 +383,8 @@ def tipo_etapa(v) -> str:
     """Rótulo curto da etapa ("Destaque", "1º turno", "Requerimento"...), a partir do que foi votado
     e, se for genérico, do objeto da votação."""
     r = _classifica(v.get("descricao_votacao"))
+    if r == "Texto principal" and re.match(r"\s*REQ\s+[\d.]+\s*/", v.get("etapa") or ""):
+        return r     # "Aprovado o Projeto" com o REQ de urgência como objeto do arquivo: o votado é o mérito
     if r in _GENERICAS:
         r2 = _classifica(v.get("etapa"))
         if r2 not in _GENERICAS or r is None:

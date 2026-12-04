@@ -4542,3 +4542,80 @@ def test_portal_de_votacoes_nominal_com_voto_a_voto():
             c.execute(text("DELETE FROM plenario_pautas WHERE evento_id = 85631"))
             c.execute(text("DELETE FROM votacoes WHERE id IN ('2562481-77') OR id LIKE 'PT-%'"))
             c.execute(text("DELETE FROM votacoes_simbolicas WHERE proposicao_id = 2562481"))
+
+
+def test_pdf_em_lote_sem_votacoes_repetidas():
+    """Casos do Resumo de Plenário de 1 a 4/12/2026: urgência dos apensados gravada em cada PL, decisão do REQ
+    repetida no REQ e na matéria principal, provisória ao lado da oficial — cada votação sai uma vez só."""
+    from datetime import datetime as _dt
+    import lote_pdf
+
+    def vt(id_, quando, txt, simb=True, sim=None, nao=None):
+        return {"votacao": {"id": id_, "data": quando, "descricao_votacao": txt}, "simbolica": simb,
+                "contagem": {"SIM": sim, "NÃO": nao, "ABSTENÇÃO": 0, "OBSTRUÇÃO": 0, "OUTROS": 0}}
+
+    def mat(ident, *vs):
+        return {"ident": ident, "votacoes": list(vs)}
+
+    urg_3538 = "Aprovado o requerimento nº 3538/2025, Do Sr. Rodrigo Gambale, que solicita urgência (art. 155)."
+    unan = "Aprovado, por unanimidade, o Requerimento de Urgência (Art. 155 do RICD)"
+    h11, h1804 = _dt(2026, 12, 3, 11, 0), _dt(2026, 12, 2, 18, 4)
+    ds = [
+        mat("PEC 34/2024",
+            vt("TRAM-1", _dt(2026, 12, 4, 10, 0), "Aprovado o Requerimento nº 4.611/2026, dos Senhores Líderes "
+               "(REQ 4611/2026)"),
+            vt("2458742-9", _dt(2026, 12, 4, 12, 0), "Aprovado: PEC - 2º TURNO", simb=False, sim=409, nao=0)),
+        mat("REQ 4611/2026", vt("TRAM-2", _dt(2026, 12, 4, 10, 0),
+                                "Aprovado o Requerimento nº 4.611/2026, dos Senhores Líderes")),
+        mat("REQ 4612/2026", vt("TRAM-3", h11, unan)),
+        mat("REQ 4437/2026", vt("TRAM-4", h11, unan)),
+        mat("PL 4754/2024", vt("TRAM-5", h11, unan + " (REQ 4437/2026)")),
+        mat("PLP 321/2026", vt("TRAM-6", h11, unan + " (REQ 4612/2026)")),
+        mat("PL 5756/2026",
+            vt("TRAM-7", _dt(2026, 12, 2, 13, 55), "Aprovado o requerimento nº 4607/2026, Da Sra"),
+            vt("TRAM-8", _dt(2026, 12, 2, 13, 55), "Aprovado o requerimento nº 4607/2026, Da Sra"),
+            vt("2655695-3", _dt(2026, 12, 2, 21, 11), "Aprovado o requerimento nº 4607/2026, Da Sra. Soraya "
+               "Santos, que solicita urgência (art. 155) para o PL 5756/2026.")),
+        mat("PL 6200/2025", vt("2593299-5", h1804, urg_3538)),
+        mat("PL 6646/2025", vt("2599023-5", h1804, urg_3538)),
+        mat("PL 2240/2019", vt("2197769-5", h1804, urg_3538)),
+        mat("PL 3965/2024",       # quatro "Rejeitado o Requerimento." oficiais: votações distintas, ficam todas
+            vt("2462635-1", _dt(2026, 12, 3, 17, 46), "Rejeitado o Requerimento."),
+            vt("2462635-2", _dt(2026, 12, 3, 17, 53), "Rejeitado o Requerimento."),
+            vt("2462635-3", _dt(2026, 12, 3, 17, 53), "Rejeitado o Requerimento.")),
+        mat("PL 2653/2026", vt("2629121-1", _dt(2026, 12, 3, 17, 53), "Rejeitado o Requerimento.")),
+    ]
+    out = lote_pdf.sem_repeticoes(ds)
+    idents = [d["ident"] for d in out]
+    # o REQ some quando a decisão já está na matéria principal; a urgência dos apensados fica num PL só
+    assert "REQ 4611/2026" not in idents and "PEC 34/2024" in idents
+    assert "REQ 4437/2026" not in idents and "PL 4754/2024" in idents
+    assert "REQ 4612/2026" not in idents and "PLP 321/2026" in idents
+    assert [d for d in out if d["ident"] == "PL 6200/2025"][0]["votacoes"][0]["votacao"]["tambem_em"] == \
+        ["PL 6646/2025", "PL 2240/2019"]
+    assert "PL 6646/2025" not in idents and "PL 2240/2019" not in idents
+    pl5756 = next(d for d in out if d["ident"] == "PL 5756/2026")
+    assert [x["votacao"]["id"] for x in pl5756["votacoes"]] == ["2655695-3"]       # provisórias saem
+    assert len(next(d for d in out if d["ident"] == "PL 3965/2024")["votacoes"]) == 3
+    assert "PL 2653/2026" in idents                    # texto genérico no mesmo minuto não junta matérias
+    pec = next(d for d in out if d["ident"] == "PEC 34/2024")
+    assert len(pec["votacoes"]) == 2 and pec["votacoes"][0]["votacao"]["tambem_em"] == ["REQ 4611/2026"]
+    total = sum(len(d["votacoes"]) for d in out)
+    assert total == 2 + 1 + 1 + 1 + 1 + 3 + 1           # PEC, PL 4754, PLP 321, PL 5756, PL 6200, PL 3965, PL 2653
+
+
+def test_em_votacao_nao_mostra_o_req_de_urgencia_nas_votacoes_de_merito():
+    """PL 4675/2025, 03/12/2026: emendas e redação final vinham com "Em votação: REQ 4612/2025 — Requer regime de
+    urgência..." (o objeto que a Câmara liga às simbólicas). No mérito, essa ementa não aparece."""
+    import metrics
+    import proposicao_pdf
+    eta = "REQ 4612/2025 — Requer regime de urgência para apreciação do Projeto de Lei nº 4.675, de 2025"
+    for descr, tipo in (("Rejeitada a Emenda de Plenário nº 21.", "Emenda"),
+                        ("Aprovada a Redação Final assinada pelo relator.", "Redação final"),
+                        ("Aprovado o Projeto de Lei nº 2.653, de 2026.", "Texto principal")):
+        v = {"descricao_votacao": descr, "etapa": eta}
+        v["tipo_etapa"] = metrics.tipo_etapa(v)
+        assert v["tipo_etapa"] == tipo and proposicao_pdf._em_votacao(v) is None
+    v = {"descricao_votacao": "Rejeitado o Requerimento.", "etapa": eta}
+    v["tipo_etapa"] = metrics.tipo_etapa(v)
+    assert v["tipo_etapa"] == "Urgência" and proposicao_pdf._em_votacao(v) == eta     # a urgência em si: fica
