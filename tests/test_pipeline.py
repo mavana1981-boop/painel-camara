@@ -4649,3 +4649,44 @@ def test_pdf_em_lote_tem_sumario_das_proposicoes():
         assert "Sumário" in txt and "Urgência aprovada" in txt and "Aprovada (simbólica)" in txt
         links = [a.get_object() for a in (r.pages[0].get("/Annots") or [])]
         assert sum(1 for a in links if a.get("/Subtype") == "/Link") == 2      # cada proposição leva até ela
+
+
+def test_recarga_do_ano_nao_apaga_provisorias_do_dia_mais_recente():
+    """Deploy de 04/12/2026: a coleta completa recarregou o ano e apagou as provisórias da PEC 34/2024 (portal e
+    tramitação); por uns minutos, até a atualização ao vivo regravar, a PEC sumia do Resumo de Plenário. A recarga
+    só apaga provisórias de dias que o arquivo oficial já cobre."""
+    from datetime import datetime as _dt
+    import collector
+    from db import engine, votacoes, votacoes_simbolicas, votos
+    ano = 2031
+    with engine.begin() as c:
+        c.execute(votacoes.insert(), [
+            {"id": "PT-900-1", "ano": ano, "data": _dt(ano, 12, 4, 12, 0), "descricao_votacao": "2º turno"},
+            {"id": "PT-900-0", "ano": ano, "data": _dt(ano, 12, 1, 12, 0), "descricao_votacao": "velha"},
+            {"id": "OFIC-ANTIGA", "ano": ano, "data": _dt(ano, 11, 1, 12, 0), "descricao_votacao": "some"}])
+        c.execute(votos.insert(), [{"votacao_id": "PT-900-1", "codigo_deputado": 1, "nome": "A", "voto": "SIM"}])
+        c.execute(votacoes_simbolicas.insert(), [
+            {"id": "TRAM-hoje", "ano": ano, "data": _dt(ano, 12, 4, 10, 0), "proposicao_id": 2458742,
+             "sigla_materia": "PEC", "descricao_votacao": "Aprovada a Redação Final"},
+            {"id": "TRAM-velha", "ano": ano, "data": _dt(ano, 12, 2, 10, 0), "proposicao_id": 2458742,
+             "sigla_materia": "PEC", "descricao_votacao": "x"}])
+    lv = [{"id": "777-1", "dataHoraRegistro": f"{ano}-12-03T18:00:00", "siglaOrgao": "PLEN", "descricao": "Aprovado"},
+          {"id": "777-2", "dataHoraRegistro": f"{ano}-12-03T19:00:00", "siglaOrgao": "PLEN",
+           "descricao": "Aprovado o Requerimento."}]
+    lvotos = [{"idVotacao": "777-1", "deputado_id": "1", "deputado_nome": "A", "voto": "Sim",
+               "deputado_siglaPartido": "PL", "deputado_siglaUf": "DF"}]
+    lprops = [{"idVotacao": "777-2", "proposicao_id": "777", "proposicao_siglaTipo": "PL",
+               "proposicao_numero": "1", "proposicao_ano": str(ano)}]
+    try:
+        with engine.begin() as c:
+            collector.gravar_votacoes_ano(c, ano, lv, lvotos, [], lprops, [])
+        ids = {r[0] for r in _q(f"SELECT id FROM votacoes WHERE ano = {ano}")}
+        assert ids == {"777-1", "PT-900-1"}               # a de hoje fica; a velha e a antiga oficial saem
+        assert _q("SELECT COUNT(*) FROM votos WHERE votacao_id = 'PT-900-1'")[0][0] == 1
+        simb = {r[0] for r in _q(f"SELECT id FROM votacoes_simbolicas WHERE ano = {ano}")}
+        assert "TRAM-hoje" in simb and "TRAM-velha" not in simb
+    finally:
+        with engine.begin() as c:
+            for t in ("votacoes", "votacoes_simbolicas"):
+                c.execute(text(f"DELETE FROM {t} WHERE ano = {ano}"))
+            c.execute(text("DELETE FROM votos WHERE votacao_id IN ('PT-900-1', '777-1')"))
