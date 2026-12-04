@@ -4619,3 +4619,33 @@ def test_em_votacao_nao_mostra_o_req_de_urgencia_nas_votacoes_de_merito():
     v = {"descricao_votacao": "Rejeitado o Requerimento.", "etapa": eta}
     v["tipo_etapa"] = metrics.tipo_etapa(v)
     assert v["tipo_etapa"] == "Urgência" and proposicao_pdf._em_votacao(v) == eta     # a urgência em si: fica
+
+
+def test_pdf_em_lote_tem_sumario_das_proposicoes():
+    """O Resumo de Plenário abre com o sumário: proposição, datas em que foi votada e resultado, com link."""
+    from datetime import datetime as _dt
+    import io as _io
+    from pypdf import PdfReader
+    import proposicao_pdf
+    import sintese_pdf
+
+    def vt(i, q, txt, tipo, aprov, simb=True):
+        return {"votacao": {"id": i, "data": q, "descricao_votacao": txt, "tipo_etapa": tipo, "aprovacao": aprov},
+                "simbolica": simb, "orientacoes": [], "placar": [], "traidores": [], "gov": None, "opo": None,
+                "contagem": {"SIM": None, "NÃO": None, "ABSTENÇÃO": None, "OBSTRUÇÃO": 0, "OUTROS": 0}}
+    lista = [
+        {"ident": "PL 4675/2025", "proc": None, "ementa": "Mercados digitais.", "autores": [], "historico": [],
+         "pid": None, "votacoes": [vt("a", _dt(2026, 12, 3, 13, 58), "Rejeitado o Requerimento.", "Urgência", False),
+                                   vt("b", _dt(2026, 12, 3, 17, 20), "Aprovada a Redação Final", "Redação final", True)]},
+        {"ident": "PL 5756/2026", "proc": None, "ementa": "Internet nas escolas.", "autores": [], "historico": [],
+         "pid": None, "votacoes": [vt("c", _dt(2026, 12, 2, 21, 11), "Aprovado o requerimento", "Urgência", True)]},
+    ]
+    linhas = sintese_pdf.sumario_linhas(lista)
+    assert [(r["ident"], r["datas"], r["resultado"]) for r in linhas] == [
+        ("PL 4675/2025", "03/12", "Aprovada (simbólica)"), ("PL 5756/2026", "02/12", "Urgência aprovada")]
+    for pdf in (proposicao_pdf.gerar_varios(lista, titulo="Resumo de Plenário"), sintese_pdf.gerar_varios(lista)):
+        r = PdfReader(_io.BytesIO(pdf))
+        txt = r.pages[0].extract_text()
+        assert "Sumário" in txt and "Urgência aprovada" in txt and "Aprovada (simbólica)" in txt
+        links = [a.get_object() for a in (r.pages[0].get("/Annots") or [])]
+        assert sum(1 for a in links if a.get("/Subtype") == "/Link") == 2      # cada proposição leva até ela

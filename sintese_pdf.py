@@ -507,6 +507,72 @@ def balanco(lista):
     return b
 
 
+# ---------------- sumário do lote ----------------
+
+def _resultado_sumario(vs):
+    """'Aprovada (nominal)', 'Rejeitada (simbólica)' ou, sem texto-base/redação final, a última votação:
+    'Urgência aprovada'."""
+    x = _decisiva(vs)
+    if x is not None and x["votacao"].get("aprovacao") is not None:
+        r = "Aprovada" if x["votacao"]["aprovacao"] else "Rejeitada"
+        return f"{r} ({'simbólica' if x.get('simbolica') else 'nominal'})"
+    x = vs[-1] if vs else None
+    if not x:
+        return "—"
+    tipo = x["votacao"].get("tipo_etapa") or "Votação"
+    a = x["votacao"].get("aprovacao")
+    if a is None:
+        return tipo
+    fem = tipo in _FEMININOS
+    return f"{tipo} {('aprovada' if fem else 'aprovado') if a else ('rejeitada' if fem else 'rejeitado')}"
+
+
+_FEMININOS = {"Urgência", "Retirada de pauta", "Redação final", "Emenda", "Emenda aglutinativa", "Subemenda",
+              "Preferência", "Votação", "Votação por partes"}
+
+
+def _datas_sumario(vs):
+    ds = sorted({q.date() for q in (_quando(x["votacao"].get("data")) for x in vs) if q})
+    if not ds:
+        return "—"
+    fmt = "%d/%m" if len({d.year for d in ds}) == 1 else "%d/%m/%Y"
+    txt = [d.strftime(fmt) for d in ds]
+    return txt[0] if len(txt) == 1 else ", ".join(txt[:-1]) + " e " + txt[-1]
+
+
+def sumario_linhas(lista):
+    """Uma linha por matéria do lote, na ordem do arquivo: proposição, ementa curta, datas e resultado."""
+    out = []
+    for i, d in enumerate(lista):
+        em = " ".join((d.get("ementa") or "").split())
+        if len(em) > 120:
+            em = em[:118].rsplit(" ", 1)[0] + "…"
+        out.append({"ident": d["ident"], "chave": f"m{i}", "ementa": em, "datas": _datas_sumario(d["votacoes"]),
+                    "resultado": _resultado_sumario(d["votacoes"]), "n": len(d["votacoes"])})
+    return out
+
+
+def tabela_sumario(lista, larg, cor_cab, cor_link, zebra):
+    """Sumário no começo do lote: cada proposição é um link para a matéria no arquivo."""
+    cel = ParagraphStyle("sc", fontName="Helvetica", fontSize=8, leading=10, textColor=colors.HexColor("#1f2a33"))
+    pq = ParagraphStyle("sp", fontName="Helvetica", fontSize=7, leading=8.6, textColor=CINZA)
+    cab = ParagraphStyle("sh", fontName="Helvetica-Bold", fontSize=8, leading=10, textColor=colors.white)
+    linhas = [[Paragraph(x, cab) for x in ("#", "Proposição", "Data(s)", "Resultado")]]
+    for n, r in enumerate(sumario_linhas(lista), 1):
+        ident = f'<a href="#{r["chave"]}" color="{cor_link}"><b>{_p(r["ident"])}</b></a>'
+        linhas.append([Paragraph(str(n), pq),
+                       [Paragraph(ident, cel)] + ([Paragraph(_p(r["ementa"]), pq)] if r["ementa"] else []),
+                       Paragraph(_p(r["datas"]), cel), Paragraph(_p(r["resultado"]), cel)])
+    w = [8 * mm, 0, 26 * mm, 38 * mm]
+    w[1] = larg - sum(w)
+    t = Table(linhas, colWidths=w, repeatRows=1)
+    t.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, 0), cor_cab), ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                           ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, zebra]),
+                           ("TOPPADDING", (0, 0), (-1, -1), 2.5), ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+                           ("LEFTPADDING", (0, 0), (-1, -1), 4), ("RIGHTPADDING", (0, 0), (-1, -1), 4)]))
+    return t
+
+
 def _plural(n, um, varios):
     return f"{n} {um if n == 1 else varios}"
 
@@ -548,6 +614,9 @@ def gerar_varios(lista, agora=None, aviso=None, inicio=None, fim=None):
            Spacer(1, 6 * mm), HRFlowable(width="100%", thickness=1.2, color=AZUL), Spacer(1, 5 * mm)]
     if aviso:
         el += [Paragraph(_p(aviso), st["corpo"]), Spacer(1, 4 * mm)]
+    el += [Paragraph("<b>Sumário</b> — proposições votadas no período (toque na proposição para ir até ela)",
+                     st["corpo"]), Spacer(1, 2 * mm), tabela_sumario(lista, larg, AZUL, "#1b3350", ZEBRA),
+           Spacer(1, 6 * mm), HRFlowable(width="100%", thickness=1.2, color=AZUL), Spacer(1, 5 * mm)]
     for i, d in enumerate(lista):
         if i:
             el += [Spacer(1, 3 * mm), HRFlowable(width="100%", thickness=0.8, color=colors.HexColor("#c9d3df")),

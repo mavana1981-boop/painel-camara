@@ -559,6 +559,11 @@ def gerar_varios(lista, titulo="Votações no Plenário", sub="", agora=None, av
           Spacer(1, 4 * mm), HRFlowable(width="100%", thickness=1.2, color=cor), Spacer(1, 4 * mm)]
     if aviso:
         el += [Paragraph(_p(aviso), st["meta"]), Spacer(1, 3 * mm)]
+    el += [Paragraph("Sumário", st["sec"]),
+           Paragraph("Proposições votadas no período, na ordem deste arquivo. Toque na matéria para ir até ela.",
+                     st["meta"]), Spacer(1, 2 * mm),
+           sintese_pdf.tabela_sumario(lista, larg, cor_esc, CASA["cor_esc"], cab_fundo),
+           Spacer(1, 4 * mm), HRFlowable(width="100%", thickness=1.2, color=cor), Spacer(1, 4 * mm)]
     for i, d in enumerate(lista):
         pr = d["proc"] or {}
         if i:
