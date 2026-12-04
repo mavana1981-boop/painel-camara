@@ -31,7 +31,7 @@ from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta, timezone
 
 import requests
-from sqlalchemy import delete, func, insert, select, update
+from sqlalchemy import and_, delete, func, insert, not_, or_, select, update
 
 from db import (INSTITUCIONAIS, autorias, deputados, despesas, engine, init_db, meta, norm_lideranca,
                 norm_nome, norm_partido, norm_voto, notificacoes, orientacoes, orientacoes_partido, perfis,
@@ -373,6 +373,30 @@ def _texto_objeto(r: dict) -> str:
     return " — ".join(x for x in (titulo, ementa) if x)
 
 
+# provisórias gravadas pela atualização ao vivo antes de a Câmara publicar a votação (portal, SitCamaraWS,
+# tramitação). A recarga do ano inteiro só apaga as de dias que o arquivo oficial já cobre: as do dia mais
+# recente do arquivo em diante continuam (sem isso, a votação de hoje sumia dos relatórios por alguns minutos
+# a cada deploy ou coleta, até a atualização ao vivo regravá-la — caso da PEC 34/2024 em 04/12/2026).
+_PREFIXOS_PROVISORIOS = ("PT-", "WS-", "TRAM-")
+
+
+def _provisoria_recente(col_id, col_data, corte):
+    """Condição SQL: provisória com data a partir do dia `corte` (None: nenhuma)."""
+    if corte is None:
+        return None
+    return and_(or_(*[col_id.startswith(p) for p in _PREFIXOS_PROVISORIOS]), col_data >= corte)
+
+
+def _corte_oficial(*listas):
+    """Dia mais recente com votação oficial nas linhas recebidas (datetime do começo do dia)."""
+    datas = [v.get("data") for lst in listas for v in lst if v.get("data")
+             and not str(v.get("id") or "").startswith(_PREFIXOS_PROVISORIOS)]
+    if not datas:
+        return None
+    d = max(datas)
+    return datetime(d.year, d.month, d.day)
+
+
 def gravar_votacoes_ano(conn, ano: int, linhas_votacoes, linhas_votos, linhas_orient, linhas_props=(),
                         linhas_objetos=(), parcial=False):
     """Substitui as votações nominais do Plenário de um ano (os arquivos são revisados todo dia).
@@ -484,7 +508,8 @@ def gravar_votacoes_ano(conn, ano: int, linhas_votacoes, linhas_votos, linhas_or
     simb = {k: v for k, v in vts.items() if k not in ids_com_voto}
     vts = {k: v for k, v in vts.items() if k in ids_com_voto}
     oris = {k: d for k, d in oris.items() if k in vts}
-    _gravar_simbolicas(conn, ano, simb, parcial=parcial)
+    corte = None if parcial else _corte_oficial(vts.values(), simb.values())
+    _gravar_simbolicas(conn, ano, simb, parcial=parcial, corte=corte)
     if parcial:   # uma votação que antes veio sem votos (simbólica) e agora tem votos, ou o contrário
         ids_nom = list(vts)
         for i in range(0, len(ids_nom), 900):
@@ -493,8 +518,10 @@ def gravar_votacoes_ano(conn, ano: int, linhas_votacoes, linhas_votos, linhas_or
                   for vid, d in oris.items() for rot, voto in d.items()]
     linhas_op = orientacoes_por_partido(oris, partidos)
 
+    fica = _provisoria_recente(votacoes.c.id, votacoes.c.data, corte)
+    do_ano = votacoes.c.ano == ano if fica is None else and_(votacoes.c.ano == ano, not_(fica))
     if not parcial:
-        antigos = select(votacoes.c.id).where(votacoes.c.ano == ano)
+        antigos = select(votacoes.c.id).where(do_ano)
         conn.execute(delete(votos).where(votos.c.votacao_id.in_(antigos)))
         conn.execute(delete(orientacoes).where(orientacoes.c.votacao_id.in_(antigos)))
         conn.execute(delete(orientacoes_partido).where(orientacoes_partido.c.votacao_id.in_(antigos)))
@@ -506,7 +533,7 @@ def gravar_votacoes_ano(conn, ano: int, linhas_votacoes, linhas_votos, linhas_or
         conn.execute(delete(orientacoes_partido).where(orientacoes_partido.c.votacao_id.in_(parte)))
         conn.execute(delete(votacoes).where(votacoes.c.id.in_(parte)))
     if not parcial:
-        conn.execute(delete(votacoes).where(votacoes.c.ano == ano))
+        conn.execute(delete(votacoes).where(do_ano))
     _lote(conn, votacoes, [{k: v for k, v in x.items() if not k.startswith("_")} for x in vts.values()])
     _lote(conn, votos, lista_votos)
     _lote(conn, orientacoes, linhas_ori)
@@ -571,9 +598,9 @@ def _materia_da_simbolica(conn, simb, buscar_api=True, limite_api=400):
         log.info("votações simbólicas: %d matéria(s) identificada(s) pela API", pedidos)
 
 
-def _gravar_simbolicas(conn, ano, simb, parcial=False):
+def _gravar_simbolicas(conn, ano, simb, parcial=False, corte=None):
     """Substitui as votações simbólicas do Plenário do ano (só as ligadas a uma matéria).
-    parcial=True: substitui só as simbólicas recebidas."""
+    parcial=True: substitui só as simbólicas recebidas. corte: as provisórias desse dia em diante ficam."""
     _materia_da_simbolica(conn, simb, buscar_api=VOTACOES_API)
     linhas = [{k: v.get(k) for k in _COLS_SIMB} for v in simb.values()
               if (v.get("proposicao_id") or v.get("sigla_materia"))
@@ -583,7 +610,9 @@ def _gravar_simbolicas(conn, ano, simb, parcial=False):
     if parcial:
         ids = list(simb)
     else:
-        conn.execute(delete(votacoes_simbolicas).where(votacoes_simbolicas.c.ano == ano))
+        fica = _provisoria_recente(votacoes_simbolicas.c.id, votacoes_simbolicas.c.data, corte)
+        conn.execute(delete(votacoes_simbolicas).where(
+            votacoes_simbolicas.c.ano == ano if fica is None else and_(votacoes_simbolicas.c.ano == ano, not_(fica))))
     for i in range(0, len(ids), 900):
         conn.execute(delete(votacoes_simbolicas).where(votacoes_simbolicas.c.id.in_(ids[i:i + 900])))
     _lote(conn, votacoes_simbolicas, linhas)
