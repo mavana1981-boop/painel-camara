@@ -166,7 +166,34 @@ def sem_repeticoes(ds):
                 dona[k] = x
             fica.append(x)
         d["votacoes"] = fica
+    # 3) urgência votada no próprio REQ (às vezes nominal: REQ 4599/2026, 397 × 28) e repetida pela Câmara nos
+    #    apensados como "Aprovado o requerimento nº 4599/2026..." (PL 2509/2022, PL 71/2023, PL 3889/2023)
+    reqs = {}
+    for d in ds:
+        r = _req(d.get("ident"))
+        if r and d["votacoes"]:
+            reqs[r] = d
+    if reqs:
+        for d in ds:
+            if _req(d.get("ident")):
+                continue
+            fica = []
+            for x in d["votacoes"]:
+                m = _CITA_REQ.search(_txt(x["votacao"].get("descricao_votacao")))
+                alvo = reqs.get(f"req{m.group(1).replace('.', '')}/{m.group(2)}") if m else None
+                if alvo and any(_quando_dia(y) == _quando_dia(x) for y in alvo["votacoes"]):
+                    v0 = alvo["votacoes"][0]["votacao"]
+                    tamb = v0.setdefault("tambem_em", [])
+                    for ident in [d["ident"], *(x["votacao"].get("tambem_em") or [])]:
+                        if ident not in tamb:
+                            tamb.append(ident)
+                    continue
+                fica.append(x)
+            d["votacoes"] = fica
     return [d for d in ds if d["votacoes"]]
+
+
+_CITA_REQ = re.compile(r"requerimento\s+n[o.]*\s*([\d.]+)\s*/\s*(\d{4})")
 
 
 def provisorias(ds):

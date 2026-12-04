@@ -4883,13 +4883,28 @@ def test_relatorio_em_lote_lento_mostra_espera_e_depois_o_pdf():
         app_mod._relatorios.clear()
 
 
-def test_card_outras_proposicoes_com_votacao_nominal():
+def test_cards_outras_votacoes_nominais_e_urgencia_do_req_nos_apensados():
+    """Card "outras votações nominais": nominais que não são da proposição em si. E a urgência do REQ 4599/2026,
+    nominal no REQ e repetida nos apensados, fica só no REQ."""
+    from datetime import datetime as _dt
+    import lote_pdf
     import sintese_pdf
-    def vt(tipo, aprov, simb):
-        return {"votacao": {"tipo_etapa": tipo, "aprovacao": aprov, "descricao_votacao": "x"}, "simbolica": simb}
-    lista = [{"votacoes": [vt("Substitutivo", True, False), vt("Redação final", True, True)]},   # aprovada nominal
-             {"votacoes": [vt("Urgência", True, False)]},                    # REQ 4599: urgência nominal
-             {"votacoes": [vt("Adiamento", False, False), vt("Substitutivo", True, True)]},   # texto simbólico
-             {"votacoes": [vt("Urgência", True, True)]}]                     # só simbólica
+    def vt(tipo, aprov, simb, txt="x", q=_dt(2026, 12, 2, 19, 29), i=None):
+        return {"votacao": {"id": i or f"{tipo}{q}{txt}", "tipo_etapa": tipo, "aprovacao": aprov,
+                            "descricao_votacao": txt, "data": q}, "simbolica": simb,
+                "contagem": {"SIM": 397, "NÃO": 28}}
+    lista = [{"votacoes": [vt("1º turno", True, False), vt("2º turno", True, False)]},       # PEC: da proposição
+             {"votacoes": [vt("Adiamento", False, False), vt("Subemenda", True, False, "Subemenda Substitutiva"),
+                           vt("Redação final", True, True)]},
+             {"votacoes": [vt("Urgência", True, False)]}]
     b = sintese_pdf.balanco(lista)
-    assert b["apr_nominal"] == 1 and b["outras_prop_nominal"] == 2
+    assert b["nominais_acessorias"] == 2                     # adiamento + urgência
+    ds = [{"ident": "REQ 4599/2026", "votacoes": [vt("Urgência", True, False, "Aprovado o Requerimento de "
+                                                   "Urgência (Art. 155 do RICD). Sim: 397; Não: 28", i="2661311-7")]},
+          {"ident": "PL 2509/2022", "votacoes": [vt("Urgência", True, True, "Aprovado o requerimento nº 4599/2026, "
+                                                  "Da Sra. Tabata Amaral, que solicita urgência", _dt(2026, 12, 2, 19, 41), "2335147-26")]},
+          {"ident": "PL 71/2023", "votacoes": [vt("Urgência", True, True, "Aprovado o requerimento nº 4599/2026, "
+                                                "Da Sra. Tabata Amaral, que solicita urgência", _dt(2026, 12, 2, 19, 41), "2345748-22")]}]
+    out = lote_pdf.sem_repeticoes(ds)
+    assert [d["ident"] for d in out] == ["REQ 4599/2026"]
+    assert out[0]["votacoes"][0]["votacao"]["tambem_em"] == ["PL 2509/2022", "PL 71/2023"]
