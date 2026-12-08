@@ -22,7 +22,7 @@ from datetime import date, datetime, timedelta
 from sqlalchemy import delete, select
 
 from db import (agenda, deputados, engine, norm_nome, orientacoes, orientacoes_partido, plenario_pautas,
-                votacoes, votos)
+                sem_acento, votacoes, votos)
 
 log = logging.getLogger("portal_votacoes")
 
@@ -131,7 +131,15 @@ def _codigo(cad, nome, uf):
     if (k, uf) in por_nome_uf:
         return por_nome_uf[(k, uf)]
     c = por_nome.get(k) or []
-    return c[0] if len(c) == 1 else None
+    if len(c) == 1:
+        return c[0]
+    # grafia diferente entre o painel e o cadastro ("Delegado Fulano" × "Fulano"): mesma UF e um nome contém o
+    # outro, desde que só um deputado da UF case — senão o voto ficava de fora e o placar saía menor
+    if not k or not uf:
+        return None
+    achados = {cod for (n, u), cod in por_nome_uf.items()
+               if u == uf and n and (f" {k} " in f" {n} " or f" {n} " in f" {k} ")}
+    return achados.pop() if len(achados) == 1 else None
 
 
 def _aprovado(sigla, placar):
@@ -149,6 +157,39 @@ def _oficial_igual(conn, dia, sim, nao):
                                     votacoes.c.qtd_sim == sim, votacoes.c.qtd_nao == nao,
                                     ~votacoes.c.id.startswith(PREFIXO), ~votacoes.c.id.startswith("WS-"))
     return conn.execute(q).first() is not None
+
+
+_REQ_DESC = re.compile(r"\(REQ (\d+)/(\d{4})\)")
+
+
+def reqs_do_portal(conn, inicio, fim):
+    """Nominais do portal do período: ({(dia, nº do REQ, ano do REQ)}, {(dia, proposicao_id, urgência?)}).
+    A tramitação da matéria repete a decisão ("Aprovado o Requerimento nº 4638/2026...") sem o placar."""
+    a = datetime.combine(inicio, datetime.min.time())
+    b = datetime.combine(fim + timedelta(days=1), datetime.min.time())
+    reqs, mats = set(), set()
+    for d, pid, desc in conn.execute(select(votacoes.c.data, votacoes.c.proposicao_id, votacoes.c.descricao_votacao)
+                                     .where(votacoes.c.id.startswith(PREFIXO), votacoes.c.data >= a,
+                                            votacoes.c.data < b)):
+        if not d:
+            continue
+        for n, ano in _REQ_DESC.findall(desc or ""):
+            reqs.add((d.date(), int(n), int(ano)))
+        if pid:
+            mats.add((d.date(), int(pid), "urgenc" in sem_acento(desc or "").lower()))
+    return reqs, mats
+
+
+def _objeto_legivel(objeto):
+    """'URGÊNCIA PARA APRECIAÇÃO DO PL Nº 6.155/2026' -> 'Urgência para apreciação do PL nº 6.155/2026'."""
+    objeto = (objeto or "").strip()
+    letras = [ch for ch in objeto if ch.isalpha() and ch not in "ºª"]
+    if letras and all(ch.isupper() for ch in letras):
+        objeto = objeto.lower()
+        objeto = re.sub(r"\b(pl|plp|pec|pdl|mpv|req|prc|plv|dtq|emc|emp|sbe|ssp)\b", lambda m: m.group(1).upper(),
+                        objeto)
+        objeto = objeto[:1].upper() + objeto[1:]
+    return objeto
 
 
 def placares_do_portal(conn, inicio, fim):
@@ -210,10 +251,17 @@ def atualizar(inicio: date, fim: date, baixar_=None, buscar=None) -> int:
             if _oficial_igual(c, v["dia"], p.get("sim", 0), p.get("nao", 0)):
                 continue
             pid, projeto, ementa = None, it["titulo"], ""
-            if it["sigla"]:
+            mat = None
+            if it["sigla"] == "REQ":
+                # requerimento (urgência, adiamento...): a votação fica na matéria citada ("URGÊNCIA PARA
+                # APRECIAÇÃO DO PL Nº 6.155/2026"), igual às oficiais e às provisórias da tramitação
+                citada = sp.materia_da_ementa(it["objeto"])
+                if citada:
+                    mat = sp._resolver_materia(c, citada, pauta, buscar)
+            if not mat and it["sigla"]:
                 mat = sp._resolver_materia(c, (it["sigla"], it["numero"], it["ano"]), pauta, buscar)
-                if mat:
-                    pid, projeto, ementa = mat
+            if mat:
+                pid, projeto, ementa = mat
             linhas_votos = []
             for x in v["votos"]:
                 cod = _codigo(cad, x["nome"], x["uf"])
@@ -225,8 +273,9 @@ def atualizar(inicio: date, fim: date, baixar_=None, buscar=None) -> int:
                 continue
             # sem hora na página: ordem do seletor, para a lista sair na sequência da sessão
             dt = datetime.combine(v["dia"], datetime.min.time()) + timedelta(hours=12, minutes=ordem)
-            objeto = (it["objeto"] or "").strip()
-            obj = objeto[:1].upper() + objeto[1:].lower() if objeto.isupper() else objeto
+            obj = _objeto_legivel(it["objeto"])
+            if it["sigla"] == "REQ" and it["numero"]:
+                obj = f"{obj} (REQ {it['numero']}/{it['ano']})"
             aprov = _aprovado(it["sigla"], p)
             vot = {"id": vid, "siglaOrgao": "PLEN", "dataHoraRegistro": dt.isoformat(), "data": v["dia"].isoformat(),
                    "aprovacao": "1" if aprov else "0", "votosSim": str(p.get("sim", 0)),
@@ -239,6 +288,8 @@ def atualizar(inicio: date, fim: date, baixar_=None, buscar=None) -> int:
             props = ([{"idVotacao": vid, "proposicao_id": str(pid), "proposicao_titulo": projeto,
                        "proposicao_ementa": ementa}] if pid else [])
             collector.gravar_votacoes_ano(c, v["dia"].year, [vot], linhas_votos, linhas_ori, props, parcial=True)
+            if "abstencao" in p:   # placar do painel: vale mais que a contagem dos votos achados no cadastro
+                c.execute(votacoes.update().where(votacoes.c.id == vid).values(qtd_abstencao=p["abstencao"]))
             gravadas.add(vid)
     if gravadas or antes:
         log.info("portal %s a %s: %d nominal(is) provisória(s) com voto a voto (%d sessão(ões), %d lida(s))",

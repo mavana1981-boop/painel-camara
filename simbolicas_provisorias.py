@@ -74,8 +74,55 @@ def _plano(s):
     return " ".join(sem_acento(s or "").lower().split())
 
 
+_ABREV = re.compile(r"\b(?:srs?|sras?|deps?|dr|dra|exmos?|ilmos?|n|nºs?)\.$", re.I)
+
+
 def _frases(desp):
-    return [f.strip() for f in re.split(r"(?<=[.;])\s+(?=[A-ZÀ-Ý])", desp or "") if f.strip()]
+    """Frases do despacho, sem cortar em abreviação ("Dos Srs. Paulo Pimenta...", "Dep. Fulano")."""
+    out = []
+    for f in re.split(r"(?<=[.;])\s+(?=[A-ZÀ-Ý])", desp or ""):
+        f = f.strip()
+        if not f:
+            continue
+        if out and _ABREV.search(out[-1]):
+            out[-1] = f"{out[-1]} {f}"
+        else:
+            out.append(f)
+    return out
+
+
+# requerimento numerado citado na decisão ("Aprovado o Requerimento nº 4638/2026, dos Srs. ...")
+_REQ_NUM = re.compile(r"\brequerimentos?\s+(?:de\s+urg\w+\s+)?n[ºo°.]*\s*(\d[\d.]*)\s*/\s*(\d{4})", re.I)
+
+
+def req_da_decisao(texto):
+    """(nº, ano) do requerimento citado no texto da decisão, ou None."""
+    m = _REQ_NUM.search(texto or "")
+    return (int(m.group(1).replace(".", "")), int(m.group(2))) if m else None
+
+
+def _repetida(d, vistas, pid):
+    """A tramitação às vezes repete o mesmo despacho (PL 6155/2026 em 08/12/2026: três "Aprovado o requerimento
+    nº 4638/2026" para uma votação só). Um requerimento numerado é decidido uma vez por dia: as cópias saem."""
+    r = req_da_decisao(d["texto"])
+    if not r:
+        return False
+    k = (pid, d["data"].date(), r)
+    if k in vistas:
+        return True
+    vistas.add(k)
+    return False
+
+
+def _no_portal(d, pid, portal_reqs, portal_mats):
+    """A decisão (sem placar na tramitação) é a nominal já gravada pelo painel do portal, com voto a voto."""
+    dia = d["data"].date()
+    r = req_da_decisao(d["texto"])
+    if r and (dia, *r) in portal_reqs:
+        return True
+    # "Aprovado, por unanimidade, o Requerimento de Urgência" sem número: urgência nominal da matéria no dia
+    return (not r and not d.get("placar") and "urgenc" in _plano(d["texto"])
+            and (dia, pid, True) in portal_mats)
 
 
 _VOTACAO_DO_REQ = re.compile(r"^\s*vota[cç][aã]o d[oe]s? requerimentos?\b", re.I)
@@ -377,8 +424,9 @@ def atualizar(inicio: date, fim: date, ler=None, baixar_ws=None, listar_reqs=Non
         try:   # nominais já gravadas pelo painel do portal (com voto a voto): a tramitação não as repete
             import portal_votacoes
             do_portal = portal_votacoes.placares_do_portal(c, inicio, fim)
+            portal_reqs, portal_mats = portal_votacoes.reqs_do_portal(c, inicio, fim)
         except Exception:
-            do_portal = set()
+            do_portal, portal_reqs, portal_mats = set(), set(), set()
         reqs = _requerimentos(c, inicio, fim, itens, listar_reqs, buscar) if listar_reqs else []
     reqs_falhou = reqs is None
     reqs = reqs or []
@@ -386,6 +434,7 @@ def atualizar(inicio: date, fim: date, ler=None, baixar_ws=None, listar_reqs=Non
     novas = {}
     objetos = {}     # id da simbólica oficial -> o requerimento que de fato foi votado (da tramitação)
     decididos_por_req = {}   # pid -> [(dia, aprovação)] já vindos da tramitação do REQ numerado
+    vistas = set()           # (pid, dia, REQ nº) já decididos: o mesmo despacho repetido na tramitação
     # matéria principal de requerimento votado no período: o mérito pode ter sido votado no mesmo dia, fora da pauta
     vistos = {pid for pid, _, _ in itens}
     for _, _, _, mat in reqs:
@@ -401,7 +450,19 @@ def atualizar(inicio: date, fim: date, ler=None, baixar_ws=None, listar_reqs=Non
             continue
         pid, projeto, ementa = mat or (rid, req, rementa)
         m = _PROJ.match(projeto or "")
+        rm = re.match(r"REQ (\d+)/(\d{4})", req or "")
+        num_req = (int(rm.group(1)), int(rm.group(2))) if rm else None
         for n, d in enumerate(decisoes_na_tramitacao(trams, inicio, fim, requerimento=True)):
+            if num_req and not req_da_decisao(d["texto"]):
+                d = dict(d, texto_req=num_req)
+            r_d = req_da_decisao(d["texto"]) or d.get("texto_req")
+            if r_d and (d["data"].date(), *r_d) in portal_reqs:   # a nominal do painel do portal já é esta
+                vistas.add((pid, d["data"].date(), r_d))
+                continue
+            if r_d:
+                if (pid, d["data"].date(), r_d) in vistas:
+                    continue
+                vistas.add((pid, d["data"].date(), r_d))
             if _ja_oficial(d, oficiais.setdefault(pid, [])):
                 continue
             # a Câmara publicou a votação no próprio REQ (REQ 4612/2026 em 03/12/2026): não vira provisória na matéria
@@ -430,12 +491,16 @@ def atualizar(inicio: date, fim: date, ler=None, baixar_ws=None, listar_reqs=Non
             continue
         m = _PROJ.match(projeto or "")
         for n, d in enumerate(decisoes_na_tramitacao(trams, inicio, fim, requerimentos_da_materia=True)):
+            if not d["placar"] and _no_portal(d, pid, portal_reqs, portal_mats):
+                continue
             if d.get("sobre_requerimento"):
                 ja = decididos_por_req.get(pid) or []
                 chave = (d["data"].date(), d["aprovacao"])
                 if chave in ja:   # o mesmo requerimento já entrou pela tramitação do REQ
                     ja.remove(chave)
                     continue
+            if _repetida(d, vistas, pid):
+                continue
             of = _ja_oficial(d, oficiais.setdefault(pid, []))
             if of:
                 # a oficial "Rejeitado o Requerimento." vem ligada ao REQ de urgência; a tramitação diz qual

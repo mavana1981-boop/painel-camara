@@ -5182,3 +5182,67 @@ def test_meu_pdf_proposicoes_por_situacao():
         with engine.begin() as c:
             c.execute(text("DELETE FROM autorias WHERE processo_id BETWEEN 7800001 AND 7800005"))
             c.execute(text("DELETE FROM processos WHERE id BETWEEN 7800001 AND 7800005"))
+
+
+def test_portal_urgencia_nominal_sem_repetir_na_tramitacao():
+    """08/12/2026: urgência do PL 6155/2026 (REQ 4638/2026) votada nominalmente (Sim 318 × Não 153). O painel do
+    portal lista "REQ Nº 4638/2026 - URGÊNCIA PARA APRECIAÇÃO DO PL Nº 6.155/2026 (Nominal)"; a tramitação do PL
+    repete três vezes "Aprovado o requerimento nº 4638/2026, dos Srs. ...". Deve sobrar uma votação só, nominal,
+    ligada ao PL, com o placar do painel."""
+    import json as _json
+    from datetime import date as _date
+    import portal_votacoes as pv
+    import simbolicas_provisorias as sp
+    from db import agenda, plenario_pautas
+    dia, pid = _date(2026, 12, 8), 2662639
+    sessao = _PORTAL_SESSAO.replace("85631", "85671").replace("03/12/2026", "08/12/2026").replace(
+        '<option value="14051">PL   Nº 4675/2025 - DTQ 9 - PL - EMENDA DE PLENÁRIO Nº 26 (Simbólica)</option>\n'
+        '<option value="14049" selected="selected">PL   Nº 4675/2025 - REQUERIMENTO DE ADIAMENTO DA VOTAÇÃO (Nominal)</option>\n'
+        '<option value="14048">PL   Nº 4675/2025 - REQUERIMENTO DE RETIRADA DE PAUTA (Simbólica)</option>',
+        '<option value="14059">REQ  Nº 4638/2026 - URGÊNCIA PARA APRECIAÇÃO DO PL Nº 6.155/2026 (Nominal)</option>')
+    corpo = (_PORTAL_VOTACAO.replace('class="sim"><span class="label">Sim</span><span class="qtd">1',
+                                     'class="sim"><span class="label">Sim</span><span class="qtd">318')
+             .replace('class="nao"><span class="label">Não</span><span class="qtd">2',
+                      'class="nao"><span class="label">Não</span><span class="qtd">153')
+             .replace('class="abstencao"><span class="label">Abstenção</span><span class="qtd">0',
+                      'class="abstencao"><span class="label">Abstenção</span><span class="qtd">4'))
+    votacao = sessao.replace("{corpo}", corpo)
+    sessao = sessao.replace("{corpo}", "")
+
+    def baixar(reuniao, item=None):
+        return "" if reuniao != 85671 else (votacao if item == 14059 else sessao)
+    desp = ("Aprovado o requerimento nº 4638/2026, Dos Srs. Paulo Pimenta e Rodrigo Gambale, que solicitam "
+            "urgência para apreciação do PL 6155/2026, nos termos do art. 155 do RICD.")
+    trams = {pid: [{"dataHora": f"2026-12-08T{h}", "sequencia": s, "siglaOrgao": "PLEN", "despacho": desp}
+                   for s, h in ((10, "13:55"), (12, "19:42"), (14, "19:46"))]}
+    with engine.begin() as c:
+        c.execute(agenda.insert().values(origem="camara", chave="E85671", data="2026-12-08", hora="13:55",
+                                         titulo="Sessão", colegiado="PLEN"))
+        c.execute(plenario_pautas.insert().values(evento_id=85671, data="2026-12-08", titulo="Sessão", itens=_json.dumps(
+            [{"id_principal": str(pid), "projeto": "PL 6155/2026", "ementa": "CIDE-Digital."}])))
+    pv.ATIVO = True
+    try:
+        assert pv.atualizar(dia, dia, baixar_=baixar, buscar=lambda *a: []) == 1
+        vt = _q("SELECT id, qtd_sim, qtd_nao, qtd_abstencao, proposicao_id, descricao_votacao FROM votacoes "
+                "WHERE id LIKE 'PT-%'")
+        assert len(vt) == 1 and tuple(vt[0][1:5]) == (318, 153, 4, pid)
+        assert "Urgência para apreciação do PL nº 6.155/2026 (REQ 4638/2026)" in vt[0][5]
+        det = metrics.detalhe_votacao(vt[0][0])
+        assert (det["contagem"]["SIM"], det["contagem"]["NÃO"]) == (318, 153)   # não a contagem dos 4 nomes achados
+        sp.atualizar(dia, dia, ler=lambda p, i, f: trams.get(p, []), baixar_ws=None, listar_reqs=lambda i, f: [])
+        assert not _q(f"SELECT id FROM votacoes_simbolicas WHERE proposicao_id = {pid}")   # nem simbólica repetida
+        # sem a nominal do portal, a tramitação repetida vira uma provisória só, com o texto inteiro
+        with engine.begin() as c:
+            c.execute(text("DELETE FROM votos WHERE votacao_id LIKE 'PT-%'"))
+            c.execute(text("DELETE FROM votacoes WHERE id LIKE 'PT-%'"))
+        sp.atualizar(dia, dia, ler=lambda p, i, f: trams.get(p, []), baixar_ws=None, listar_reqs=lambda i, f: [])
+        r = _q(f"SELECT descricao_votacao FROM votacoes_simbolicas WHERE proposicao_id = {pid}")
+        assert len(r) == 1 and "Paulo Pimenta e Rodrigo Gambale" in r[0][0]
+    finally:
+        pv.ATIVO = False
+        with engine.begin() as c:
+            c.execute(text("DELETE FROM agenda WHERE chave = 'E85671'"))
+            c.execute(text("DELETE FROM plenario_pautas WHERE evento_id = 85671"))
+            c.execute(text("DELETE FROM votos WHERE votacao_id LIKE 'PT-%'"))
+            c.execute(text("DELETE FROM votacoes WHERE id LIKE 'PT-%'"))
+            c.execute(text(f"DELETE FROM votacoes_simbolicas WHERE proposicao_id = {pid}"))

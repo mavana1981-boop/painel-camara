@@ -510,6 +510,12 @@ def detalhe_votacao(vid: str):
         contagem[r["voto"] if r["voto"] in contagem else "OUTROS"] += 1
     contagem["SIM"] = contagem["SIM"] or (v["qtd_sim"] or 0)
     contagem["NÃO"] = contagem["NÃO"] or (v["qtd_nao"] or 0)
+    if str(vid).startswith("PT-"):
+        # nominal do painel do portal: o placar da página é o oficial; a contagem dos votos fica menor quando
+        # algum nome do painel não casa com o cadastro (PL 6155/2026, 08/12/2026)
+        for k, col in (("SIM", "qtd_sim"), ("NÃO", "qtd_nao"), ("ABSTENÇÃO", "qtd_abstencao")):
+            if v.get(col) is not None:
+                contagem[k] = v[col]
 
     traidores = [r for r in vts if r["seguiu_partido"] is False]  # contra a orientação do próprio partido
 
