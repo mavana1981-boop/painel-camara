@@ -5246,3 +5246,42 @@ def test_portal_urgencia_nominal_sem_repetir_na_tramitacao():
             c.execute(text("DELETE FROM votos WHERE votacao_id LIKE 'PT-%'"))
             c.execute(text("DELETE FROM votacoes WHERE id LIKE 'PT-%'"))
             c.execute(text(f"DELETE FROM votacoes_simbolicas WHERE proposicao_id = {pid}"))
+
+
+def test_simbolicas_que_repetem_a_urgencia_nominal_saem():
+    """08/12/2026: a Câmara publicou a urgência do PL 6155/2026 nominal (2662802-8, Sim 318 × Não 153) e também
+    "2662639-11"/"2662639-13", o despacho "Aprovado o requerimento nº 4638/2026..." sem votos. Fica só a nominal;
+    uma simbólica de outro requerimento (retirada de pauta) no mesmo dia continua."""
+    from datetime import datetime as _dt
+    import collector
+    import simbolicas_provisorias as sp
+    pid = 2662639
+    desp = "Aprovado o requerimento nº 4638/2026, Dos Srs. Paulo Pimenta e Rodrigo Gambale, que solicita urgência"
+    vts = [{"id": "2662802-8", "siglaOrgao": "PLEN", "dataHoraRegistro": "2026-12-08T19:42:28", "aprovacao": "1",
+            "votosSim": "318", "votosNao": "153", "votosOutros": "4",
+            "descricao": "Aprovado o Requerimento de Urgência (Art. 155 do RICD). Sim: 318; Não: 153; Abstenção: 4"},
+           {"id": f"{pid}-11", "siglaOrgao": "PLEN", "dataHoraRegistro": "2026-12-08T19:42:51", "aprovacao": "1",
+            "descricao": desp},
+           {"id": f"{pid}-13", "siglaOrgao": "PLEN", "dataHoraRegistro": "2026-12-08T19:46:52", "aprovacao": "1",
+            "descricao": desp},
+           {"id": f"{pid}-15", "siglaOrgao": "PLEN", "dataHoraRegistro": "2026-12-08T20:10:00", "aprovacao": "0",
+            "descricao": "Rejeitado o Requerimento de retirada de pauta."}]
+    votos_ = [{"idVotacao": "2662802-8", "voto": "Sim", "deputado_id": "101", "deputado_nome": "Ana",
+               "deputado_siglaPartido": "PL", "deputado_siglaUf": "SP"}]
+    props = [{"idVotacao": "2662802-8", "proposicao_id": str(pid), "proposicao_titulo": "PL 6155/2026",
+              "proposicao_ementa": "CIDE-Digital."}]
+    try:
+        with engine.begin() as c:
+            collector.gravar_votacoes_ano(c, 2026, vts, votos_, [], props, parcial=True)
+        assert {r[0] for r in _q(f"SELECT id FROM votacoes_simbolicas WHERE id LIKE '{pid}-%'")} == {f"{pid}-15"}
+        assert _q("SELECT qtd_sim FROM votacoes WHERE id = '2662802-8'")[0][0] == 318
+        # a provisória da tramitação (mesmo texto, hora da abertura da sessão) também não volta
+        with engine.begin() as c:
+            c.execute(text("INSERT INTO votacoes_simbolicas (id, ano, data, proposicao_id, descricao_votacao, aprovacao) "
+                           f"VALUES ('TRAM-{pid}-x', 2026, '2026-12-08 13:55:00', {pid}, :d, 1)"), {"d": desp})
+            assert sp.remover_ecos(c, _dt(2026, 12, 8), _dt(2026, 12, 9)) == 1
+    finally:
+        with engine.begin() as c:
+            c.execute(text("DELETE FROM votos WHERE votacao_id = '2662802-8'"))
+            c.execute(text("DELETE FROM votacoes WHERE id = '2662802-8'"))
+            c.execute(text(f"DELETE FROM votacoes_simbolicas WHERE proposicao_id = {pid}"))

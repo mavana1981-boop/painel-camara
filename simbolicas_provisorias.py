@@ -566,6 +566,7 @@ def atualizar(inicio: date, fim: date, ler=None, baixar_ws=None, listar_reqs=Non
             import collector
             for vid, (lv, lvo, lor, lpr) in nominais_ws.items():
                 collector.gravar_votacoes_ano(c, int(lv[0]["data"][:4]), lv, lvo, lor, lpr, parcial=True)
+        remover_ecos(c, a, b)
     depois = {k: (v["descricao_votacao"], v["aprovacao"]) for k, v in novas.items()}
     mudou = len(set(antes) ^ set(depois)) + len(ws_antes ^ set(nominais_ws)) + sum(1 for k in set(antes) & set(depois) if antes[k] != depois[k])
     if novas or antes or nominais_ws or ws_antes:
@@ -578,3 +579,71 @@ def placar_da_etapa(etapa):
     """(sim, não) gravados na etapa de uma nominal provisória, ou None."""
     m = _ETAPA_PLACAR.search(etapa or "")
     return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+_SOBRE_REQ = re.compile(r"^\s*(?:aprovad[oa]s?|rejeitad[oa]s?)" + _QUALIF + _OBJETO_REQ + r"|regime de tramitacao")
+
+
+def remover_ecos(conn, inicio: datetime, fim: datetime) -> int:
+    """Apaga as simbólicas (oficiais ou provisórias) que só repetem uma votação de requerimento.
+
+    08/12/2026, PL 6155/2026: a urgência (REQ 4638/2026) foi nominal (Sim 318 × Não 153, votação 2662802-8), mas
+    a Câmara publicou também "2662639-11" e "2662639-13" — o despacho "Aprovado o requerimento nº 4638/2026..."
+    duas vezes, sem votos — e a tramitação traz o mesmo texto três vezes. Na mesma matéria e no mesmo dia:
+    - simbólica sobre requerimento de urgência com o mesmo resultado de uma nominal de urgência é a própria
+      nominal: sai;
+    - o mesmo requerimento numerado repetido: fica só a primeira.
+    Devolve quantas saíram."""
+    def dia_pid(d, pid):
+        return (d.date(), int(pid)) if d and pid else None
+
+    nominais = {}
+    for vid, d, pid, desc, aprov in conn.execute(
+            select(votacoes.c.id, votacoes.c.data, votacoes.c.proposicao_id, votacoes.c.descricao_votacao,
+                   votacoes.c.aprovacao).where(votacoes.c.data >= inicio, votacoes.c.data < fim)):
+        p = _plano(desc)
+        if "requerimento" not in p:
+            continue
+        pref = str(vid).split("-")[0]
+        for alvo in {pid, int(pref) if pref.isdigit() else None}:
+            k = dia_pid(d, alvo)
+            if k:
+                nominais.setdefault(k, []).append({"id": vid, "aprov": aprov, "urg": "urgenc" in p, "req": None})
+    simb = conn.execute(select(votacoes_simbolicas.c.id, votacoes_simbolicas.c.data,
+                               votacoes_simbolicas.c.proposicao_id, votacoes_simbolicas.c.descricao_votacao,
+                               votacoes_simbolicas.c.aprovacao)
+                        .where(votacoes_simbolicas.c.data >= inicio, votacoes_simbolicas.c.data < fim)
+                        .order_by(votacoes_simbolicas.c.data, votacoes_simbolicas.c.id)).all()
+    sai, vistos = [], set()
+    for vid, d, pid, desc, aprov in simb:
+        k = dia_pid(d, pid)
+        p = _plano(desc)
+        if not k or not _SOBRE_REQ.search(p):
+            continue
+        regime = "regime de tramitacao" in p
+        req = req_da_decisao(desc) or (lambda m: (int(m.group(1)), int(m.group(2))) if m else None)(
+            re.search(r"\bREQ\s+(\d+)/(\d{4})", desc or ""))
+        if req and (k, req, regime) in vistos:
+            sai.append(vid)
+            continue
+        urg = "urgenc" in p or regime
+        # só urgência: dois requerimentos diferentes (retirada de pauta, adiamento) no mesmo dia são comuns
+        par = None if not urg else next((n for n in nominais.get(k, ()) if (n["req"] in (None, req) or regime)
+                    and (regime or n["aprov"] is None or aprov is None or bool(n["aprov"]) == bool(aprov))
+                    and n["urg"] == urg), None)
+        if req:
+            vistos.add((k, req, regime))
+        if par:
+            if req and not regime:
+                par["req"] = req
+            sai.append(vid)
+    if sai:
+        conn.execute(delete(votacoes_objeto_tab()).where(votacoes_objeto_tab().c.votacao_id.in_(sai)))
+        conn.execute(delete(votacoes_simbolicas).where(votacoes_simbolicas.c.id.in_(sai)))
+        log.info("simbólicas que repetiam votação de requerimento: %d removida(s) (%s)", len(sai), ", ".join(sai[:10]))
+    return len(sai)
+
+
+def votacoes_objeto_tab():
+    from db import votacoes_objeto
+    return votacoes_objeto

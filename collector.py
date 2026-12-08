@@ -544,6 +544,14 @@ def gravar_votacoes_ano(conn, ano: int, linhas_votacoes, linhas_votos, linhas_or
     _lote(conn, votos, lista_votos)
     _lote(conn, orientacoes, linhas_ori)
     _lote(conn, orientacoes_partido, linhas_op)
+    dias = [x["data"] for x in list(vts.values()) + list(simb.values()) if x.get("data")]
+    if dias:   # simbólica que só repete a nominal de um requerimento (ou o mesmo REQ duas vezes) sai
+        import simbolicas_provisorias
+        ini = datetime.combine(min(dias).date(), datetime.min.time())
+        fim = datetime.combine(max(dias).date(), datetime.min.time()) + timedelta(days=1)
+        if not parcial:
+            ini = max(ini, fim - timedelta(days=400))
+        simbolicas_provisorias.remover_ecos(conn, ini, fim)
     log.info("votações %s: %d nominais, %d votos, %d orientações", ano, len(vts), len(lista_votos), len(linhas_ori))
     return len(vts)
 
