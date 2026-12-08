@@ -5285,3 +5285,37 @@ def test_simbolicas_que_repetem_a_urgencia_nominal_saem():
             c.execute(text("DELETE FROM votos WHERE votacao_id = '2662802-8'"))
             c.execute(text("DELETE FROM votacoes WHERE id = '2662802-8'"))
             c.execute(text(f"DELETE FROM votacoes_simbolicas WHERE proposicao_id = {pid}"))
+
+
+
+def test_provisoria_guardada_sai_quando_a_oficial_simbolica_chega():
+    """REQ 4527/2026 (08/12/2026): provisória da tramitação às 13:55 guardada numa atualização em que a lista
+    de requerimentos falhou; a oficial 2659341-7 saiu às 19:54. Fica só a oficial."""
+    from datetime import date as _date
+    import simbolicas_provisorias as sp
+    pid, dia = 2659341, _date(2026, 12, 8)
+
+    def falha(i, f):
+        raise RuntimeError("API fora")
+    try:
+        with engine.begin() as c:
+            c.execute(text("INSERT INTO votacoes_simbolicas (id, ano, data, proposicao_id, descricao_votacao, aprovacao) "
+                           "VALUES (:i, 2026, :d, :p, :t, 1)"),
+                      [{"i": f"TRAM-{pid}-R59341-12080", "d": "2026-12-08 13:55:00", "p": pid,
+                        "t": "Aprovado o Requerimento de Urgência (Art. 155 do RICD)"},
+                       {"i": f"TRAM-{pid}-R59341-12081", "d": "2026-12-08 13:55:00", "p": pid,
+                        "t": "Rejeitado o Requerimento — Requerimento do Dep. X, que solicita a retirada de pauta"},
+                       {"i": f"{pid}-7", "d": "2026-12-08 19:54:29", "p": pid,
+                        "t": "Aprovado o Requerimento de Urgência (Art. 155 do RICD)."}])
+        sp.atualizar(dia, dia, ler=lambda p, i, f: [], baixar_ws=None, listar_reqs=falha)
+        assert sorted(r[0] for r in _q(f"SELECT id FROM votacoes_simbolicas WHERE proposicao_id = {pid}")) == \
+            [f"{pid}-7", f"TRAM-{pid}-R59341-12081"]   # a de outro requerimento fica
+        with engine.begin() as c:   # e também sem falha nenhuma, só pela limpeza depois de gravar
+            c.execute(text("INSERT INTO votacoes_simbolicas (id, ano, data, proposicao_id, descricao_votacao, aprovacao) "
+                           f"VALUES ('TRAM-{pid}-R59341-12082', 2026, '2026-12-08 13:55:00', {pid}, "
+                           "'Aprovado, por unanimidade, o Requerimento de Urgência (Art. 155 do RICD)', 1)"))
+            from datetime import datetime as _dt
+            assert sp.remover_ecos(c, _dt(2026, 12, 8), _dt(2026, 12, 9)) == 1
+    finally:
+        with engine.begin() as c:
+            c.execute(text(f"DELETE FROM votacoes_simbolicas WHERE proposicao_id = {pid}"))

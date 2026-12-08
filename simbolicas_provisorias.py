@@ -566,6 +566,8 @@ def atualizar(inicio: date, fim: date, ler=None, baixar_ws=None, listar_reqs=Non
             import collector
             for vid, (lv, lvo, lor, lpr) in nominais_ws.items():
                 collector.gravar_votacoes_ano(c, int(lv[0]["data"][:4]), lv, lvo, lor, lpr, parcial=True)
+        if falhou or reqs_falhou:
+            _guardadas_ja_publicadas(c, a, b, set(novas), oficiais)
         remover_ecos(c, a, b)
     depois = {k: (v["descricao_votacao"], v["aprovacao"]) for k, v in novas.items()}
     mudou = len(set(antes) ^ set(depois)) + len(ws_antes ^ set(nominais_ws)) + sum(1 for k in set(antes) & set(depois) if antes[k] != depois[k])
@@ -637,6 +639,7 @@ def remover_ecos(conn, inicio: datetime, fim: datetime) -> int:
             if req and not regime:
                 par["req"] = req
             sai.append(vid)
+    sai += _provisorias_iguais_a_oficial(conn, inicio, fim, set(sai))
     if sai:
         conn.execute(delete(votacoes_objeto_tab()).where(votacoes_objeto_tab().c.votacao_id.in_(sai)))
         conn.execute(delete(votacoes_simbolicas).where(votacoes_simbolicas.c.id.in_(sai)))
@@ -647,3 +650,66 @@ def remover_ecos(conn, inicio: datetime, fim: datetime) -> int:
 def votacoes_objeto_tab():
     from db import votacoes_objeto
     return votacoes_objeto
+
+
+
+def _guardadas_ja_publicadas(conn, a, b, refeitas, oficiais):
+    """Provisórias guardadas porque a leitura falhou nesta atualização (lista de requerimentos ou tramitação)
+    não eram comparadas com as oficiais: REQ 4527/2026 em 08/12/2026 ficou com "Aprovado o Requerimento de
+    Urgência" às 13:55 pela tramitação e a oficial 2659341-7 às 19:54. Confere cada uma com as oficiais que
+    sobraram (as que nenhuma decisão refeita usou) e apaga a que já saiu."""
+    sai = []
+    for vid, pid, desc in conn.execute(
+            select(votacoes_simbolicas.c.id, votacoes_simbolicas.c.proposicao_id,
+                   votacoes_simbolicas.c.descricao_votacao)
+            .where(votacoes_simbolicas.c.id.startswith(PREFIXO), votacoes_simbolicas.c.data >= a,
+                   votacoes_simbolicas.c.data < b)
+            .order_by(votacoes_simbolicas.c.data, votacoes_simbolicas.c.id)):
+        if vid in refeitas or not pid:
+            continue
+        if _ja_oficial({"texto": desc or ""}, oficiais.setdefault(pid, [])):
+            sai.append(vid)
+    if sai:
+        conn.execute(delete(votacoes_simbolicas).where(votacoes_simbolicas.c.id.in_(sai)))
+        log.info("provisórias guardadas que a Câmara já publicou: %s", ", ".join(sai[:10]))
+    return sai
+
+
+def _provisorias_iguais_a_oficial(conn, inicio, fim, ja_saem):
+    """Provisória da tramitação ("TRAM-") com o MESMO texto de uma votação oficial da mesma matéria, no mesmo dia
+    e com o mesmo resultado: é ela, já publicada (REQ 4527/2026, 08/12/2026: "Aprovado o Requerimento de Urgência
+    (Art. 155 do RICD)" às 13:55 pela tramitação e a oficial 2659341-7 às 19:54). Texto inteiro igual — não o
+    começo, como em _ja_oficial —, para não juntar "Rejeitado o Requerimento — <retirada de pauta>" com outro
+    "Rejeitado o Requerimento." do dia. Cada oficial cobre uma provisória."""
+    oficiais = {}
+    for t in (votacoes_simbolicas, votacoes):
+        q = select(t.c.id, t.c.data, t.c.proposicao_id, t.c.descricao_votacao, t.c.aprovacao).where(
+            t.c.data >= inicio, t.c.data < fim, ~t.c.id.startswith(PREFIXO), ~t.c.id.startswith(PREFIXO_WS),
+            ~t.c.id.startswith("PT-"))
+        for vid, d, pid, desc, aprov in conn.execute(q):
+            if not d:
+                continue
+            chave = _chave(re.split(r"\s*\bSim\s*:", desc or "")[0])
+            pref = str(vid).split("-")[0]
+            for alvo in {pid, int(pref) if pref.isdigit() else None}:
+                if alvo and chave:
+                    oficiais.setdefault((d.date(), int(alvo)), []).append({"id": vid, "chave": chave, "aprov": aprov})
+    usadas, sai = set(), []
+    for vid, d, pid, desc, aprov in conn.execute(
+            select(votacoes_simbolicas.c.id, votacoes_simbolicas.c.data, votacoes_simbolicas.c.proposicao_id,
+                   votacoes_simbolicas.c.descricao_votacao, votacoes_simbolicas.c.aprovacao)
+            .where(votacoes_simbolicas.c.id.startswith(PREFIXO), votacoes_simbolicas.c.data >= inicio,
+                   votacoes_simbolicas.c.data < fim)
+            .order_by(votacoes_simbolicas.c.data, votacoes_simbolicas.c.id)):
+        if vid in ja_saem or not d or not pid:
+            continue
+        chave = _chave(re.sub(r"\s*\((?:REQ|PL|PLP|PEC|MPV|PDL|MSC)\s+\d+/\d{4}\)\s*$", "", desc or ""))
+        for of in oficiais.get((d.date(), int(pid)), ()):
+            if of["id"] in usadas or of["chave"] != chave:
+                continue
+            if aprov is not None and of["aprov"] is not None and bool(aprov) != bool(of["aprov"]):
+                continue
+            usadas.add(of["id"])
+            sai.append(vid)
+            break
+    return sai
