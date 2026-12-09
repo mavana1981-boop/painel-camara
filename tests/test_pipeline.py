@@ -5319,3 +5319,48 @@ def test_provisoria_guardada_sai_quando_a_oficial_simbolica_chega():
     finally:
         with engine.begin() as c:
             c.execute(text(f"DELETE FROM votacoes_simbolicas WHERE proposicao_id = {pid}"))
+
+
+def test_consolidacao_sem_proposicao_mantem_materia_da_nominal(monkeypatch):
+    """09/12/2026: a consolidação pelo arquivo anual trouxe a nominal 2662802-8 (urgência do PL 6155/2026) sem
+    linha em votacoesProposicoes — virou "Votação 2662802-8" e a simbólica 2662639-11 (mesmo REQ 4638/2026)
+    ficou como outra votação. A matéria já gravada fica, e a simbólica que repete a nominal sai."""
+    import collector
+    pid = 2662639
+    desp = "Aprovado o requerimento nº 4638/2026, Dos Srs. Paulo Pimenta e Rodrigo Gambale, que solicita urgência"
+    nom = {"id": "2662802-8", "siglaOrgao": "PLEN", "dataHoraRegistro": "2026-12-08T19:42:28", "aprovacao": "1",
+           "votosSim": "318", "votosNao": "153", "votosOutros": "4",
+           "descricao": "Aprovado o Requerimento de Urgência (Art. 155 do RICD). Sim: 318; Não: 153; Abstenção: 4"}
+    simb = [{"id": f"{pid}-11", "siglaOrgao": "PLEN", "dataHoraRegistro": "2026-12-08T19:42:51", "aprovacao": "1",
+             "descricao": desp},
+            {"id": f"{pid}-13", "siglaOrgao": "PLEN", "dataHoraRegistro": "2026-12-08T19:46:52", "aprovacao": "1",
+             "descricao": desp}]
+    votos_ = [{"idVotacao": "2662802-8", "voto": "Sim", "deputado_id": "101", "deputado_nome": "Ana",
+               "deputado_siglaPartido": "PL", "deputado_siglaUf": "SP"}]
+    props = [{"idVotacao": "2662802-8", "proposicao_id": str(pid), "proposicao_titulo": "PL 6155/2026",
+              "proposicao_ementa": "CIDE-Digital."}]
+    try:
+        with engine.begin() as c:   # ao vivo, pela API: com a matéria
+            collector.gravar_votacoes_ano(c, 2026, [nom], votos_, [], props, parcial=True)
+        with engine.begin() as c:   # consolidação: votação e votos, sem proposição; simbólicas do mesmo REQ
+            collector.gravar_votacoes_ano(c, 2026, [nom] + simb, votos_, [], [], parcial=True)
+        assert _q("SELECT sigla_materia, numero_materia, proposicao_id FROM votacoes WHERE id = '2662802-8'")[0] == \
+            ("PL", 6155, pid)
+        assert _q(f"SELECT id FROM votacoes_simbolicas WHERE id LIKE '{pid}-%'") == []
+    finally:
+        with engine.begin() as c:
+            c.execute(text("DELETE FROM votos WHERE votacao_id = '2662802-8'"))
+            c.execute(text("DELETE FROM votacoes WHERE id = '2662802-8'"))
+            c.execute(text(f"DELETE FROM votacoes_simbolicas WHERE proposicao_id = {pid}"))
+
+    # banco sem a matéria: a consolidação busca na API as votações recentes sem proposição no arquivo
+    def api(caminho):
+        assert caminho == "/votacoes/2662802-8"
+        return {"dados": {"proposicoesAfetadas": [{"id": pid, "siglaTipo": "PL", "numero": 6155, "ano": 2026,
+                                                   "ementa": "CIDE-Digital."}],
+                          "objetosPossiveis": [{"id": 2662802, "siglaTipo": "REQ", "numero": 4638, "ano": 2026,
+                                                "ementa": "Requer urgência."}]}}
+    monkeypatch.setattr(collector, "get_json", api)
+    linhas = {"votacoes": [nom], "votacoesProposicoes": [], "votacoesObjetos": []}
+    assert collector._props_faltantes_api(linhas) == 1
+    assert {r["proposicao_titulo"] for r in linhas["votacoesProposicoes"]} == {"PL 6155/2026", "REQ 4638/2026"}

@@ -397,6 +397,33 @@ def _corte_oficial(*listas):
     return datetime(d.year, d.month, d.day)
 
 
+_COLS_MATERIA = ("sigla_materia", "numero_materia", "ano_materia", "proposicao_id", "descricao_materia")
+
+
+def _materia_guardada(conn, sem_materia):
+    """Preenche a matéria das votações sem proposição nas linhas com a que já estava gravada no banco."""
+    por_id = {v["id"]: v for v in sem_materia}
+    if not por_id:
+        return
+    ids = list(por_id)
+    achadas = {}
+    for i in range(0, len(ids), 900):
+        parte = ids[i:i + 900]
+        for t in (votacoes_simbolicas, votacoes):   # a nominal vale mais que a simbólica
+            cols = [k for k in _COLS_MATERIA + ("dispositivo",) if k in t.c]
+            for r in conn.execute(select(t.c.id, *[t.c[k] for k in cols])
+                                  .where(t.c.id.in_(parte), t.c.proposicao_id.is_not(None))):
+                achadas[r[0]] = dict(zip(cols, r[1:]))
+    for vid, m in achadas.items():
+        v = por_id[vid]
+        for k, val in m.items():
+            if val is not None and v.get(k) is None:
+                v[k] = val
+    if achadas:
+        log.info("votações sem proposição no arquivo: matéria mantida em %d (%s)", len(achadas),
+                 ", ".join(sorted(achadas)[:10]))
+
+
 def gravar_votacoes_ano(conn, ano: int, linhas_votacoes, linhas_votos, linhas_orient, linhas_props=(),
                         linhas_objetos=(), parcial=False):
     """Substitui as votações nominais do Plenário de um ano (os arquivos são revisados todo dia).
@@ -488,6 +515,12 @@ def gravar_votacoes_ano(conn, ano: int, linhas_votacoes, linhas_votos, linhas_or
         acess = [r for r in lista if r is not principal and _ident_proposicao(r) != (sigla, numero, ano_m)]
         if acess:   # requerimento, destaque, emenda... votado "sobre" a matéria principal
             v["_acessoria"] = _texto_objeto(acess[0])
+
+    # votação sem nenhuma proposição nas linhas (o arquivo anual às vezes traz a votação e os votos antes da
+    # ligação com a matéria — 2662802-8, urgência do PL 6155/2026 em 08/12/2026, voltou da consolidação como
+    # "Votação 2662802-8" e a simbólica 2662639-11 do mesmo REQ ficou como se fosse outra votação): mantém a
+    # matéria que já estava gravada (da API ou do portal)
+    _materia_guardada(conn, [v for vid, v in vts.items() if vid not in props])
 
     # o objeto da votação (arquivo votacoesObjetos): diz se foi requerimento, destaque, emenda, turno...
     objetos = defaultdict(list)
@@ -847,6 +880,8 @@ def coletar_votacoes(anos) -> int:
             if not linhas["votacoes"]:
                 log.info("votações %s: arquivo ainda não publicado", ano)
                 continue
+            if VOTACOES_API:
+                _props_faltantes_api(linhas)
             with engine.begin() as c:
                 if not linhas["votacoesOrientacoes"] and com_voto:
                     # arquivo de orientações vazio (aconteceu em 23/11/2026): não apaga as que já temos
@@ -867,6 +902,45 @@ def coletar_votacoes(anos) -> int:
             _apagar(*arqs.values())
     _salvar_pendentes(chave, (pendentes - set(alvo)) | falhas)
     return total
+
+
+def _props_faltantes_api(linhas, dias=15, limite=60):
+    """Votações do Plenário dos últimos `dias` do arquivo sem nenhuma linha em votacoesProposicoes: a matéria
+    vem da API (/votacoes/{id}: proposicoesAfetadas e objetosPossiveis). Sem isso a nominal da urgência do
+    PL 6155/2026 (2662802-8) ficou sem matéria depois da consolidação de 09/12/2026."""
+    com_prop = {(r.get("idVotacao") or "").strip() for r in linhas["votacoesProposicoes"]}
+    cand = []
+    for r in linhas["votacoes"]:
+        vid = (r.get("id") or "").strip()
+        if not vid or vid in com_prop:
+            continue
+        if ORGAO_VOTACOES and (r.get("siglaOrgao") or "").upper() != ORGAO_VOTACOES:
+            continue
+        d = _dt(r.get("dataHoraRegistro")) or _dt(r.get("data"))
+        if d:
+            cand.append((d, vid))
+    if not cand:
+        return 0
+    corte = max(d for d, _ in cand) - timedelta(days=dias)
+    ids = [vid for d, vid in sorted(cand, reverse=True) if d >= corte][:limite]
+    achadas = 0
+    for vid in ids:
+        try:
+            det = (get_json(f"/votacoes/{vid}") or {}).get("dados") or {}
+        except Exception as e:
+            log.warning("proposições da votação %s pela API: %s", vid, e)
+            continue
+        objetos = det.get("objetosPossiveis") or []
+        vistos = set()
+        for p in (det.get("proposicoesAfetadas") or []) + objetos:
+            if p.get("id") and p.get("id") not in vistos:
+                vistos.add(p.get("id"))
+                linhas["votacoesProposicoes"].append(_linha_prop(vid, p))
+        linhas["votacoesObjetos"] += [_linha_prop(vid, p) for p in objetos]
+        achadas += bool(vistos)
+    if ids:
+        log.info("votações sem proposição no arquivo: %d de %d ligada(s) pela API", achadas, len(ids))
+    return achadas
 
 
 def _orientacoes_faltantes_api(linhas, limite=400):
@@ -890,6 +964,7 @@ def _ids_completos(conn, ini, fim):
     q = (select(votacoes.c.id)
          .where(votacoes.c.data >= datetime.combine(ini, datetime.min.time()),
                 votacoes.c.data < datetime.combine(fim + timedelta(days=1), datetime.min.time()),
+                votacoes.c.proposicao_id.is_not(None),   # sem matéria: relê (a API traz a ligação)
                 votacoes.c.id.in_(select(votos.c.votacao_id)),
                 votacoes.c.id.in_(select(orientacoes.c.votacao_id))))
     return {r[0] for r in conn.execute(q)}
