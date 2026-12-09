@@ -520,7 +520,8 @@ def gravar_votacoes_ano(conn, ano: int, linhas_votacoes, linhas_votos, linhas_or
     # ligação com a matéria — 2662802-8, urgência do PL 6155/2026 em 08/12/2026, voltou da consolidação como
     # "Votação 2662802-8" e a simbólica 2662639-11 do mesmo REQ ficou como se fosse outra votação): mantém a
     # matéria que já estava gravada (da API ou do portal)
-    _materia_guardada(conn, [v for vid, v in vts.items() if vid not in props])
+    # (só nominais: a simbólica já é ligada pelo id da votação, em _materia_da_simbolica)
+    _materia_guardada(conn, [v for vid, v in vts.items() if vid not in props and vid in ids_com_voto])
 
     # o objeto da votação (arquivo votacoesObjetos): diz se foi requerimento, destaque, emenda, turno...
     objetos = defaultdict(list)
@@ -909,10 +910,14 @@ def _props_faltantes_api(linhas, dias=15, limite=60):
     vem da API (/votacoes/{id}: proposicoesAfetadas e objetosPossiveis). Sem isso a nominal da urgência do
     PL 6155/2026 (2662802-8) ficou sem matéria depois da consolidação de 09/12/2026."""
     com_prop = {(r.get("idVotacao") or "").strip() for r in linhas["votacoesProposicoes"]}
+    # só nominais (com voto ou placar): a simbólica é ligada pelo id da votação em _materia_da_simbolica
+    com_voto = {(r.get("idVotacao") or "").strip() for r in linhas.get("votacoesVotos") or []}
     cand = []
     for r in linhas["votacoes"]:
         vid = (r.get("id") or "").strip()
         if not vid or vid in com_prop:
+            continue
+        if vid not in com_voto and not (_int(r.get("votosSim")) or 0) + (_int(r.get("votosNao")) or 0):
             continue
         if ORGAO_VOTACOES and (r.get("siglaOrgao") or "").upper() != ORGAO_VOTACOES:
             continue
